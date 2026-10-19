@@ -4,6 +4,8 @@
 #ifndef MODEL_CC
 #define MODEL_CC
 
+#include <cstdio>
+
 #include "model.h"
 #include "common.h"
 //#define LOGC(X) ceil(log2(X))
@@ -38,71 +40,61 @@ unsigned int logc(unsigned int n)
 	return (msb);
 }
 
-// gold_temp_v is the input matrix in coordinate format column-major sorted
+// gold_temp_v is the input matrix in coordinate format, sorted column-major
+// (by col, then row), with exactly ne entries and no sentinel after them.
+// Builds the histogram of gaps between consecutive non-zeros of each column
+// (intervals[d], counting the gaps before the first and after the last) and
+// its suffix sums: notsmaller[d] = number of gaps of length >= d,
+// notsmallerweighted[d] = their total length. active_cols() reads these.
+//
+// A gap length d lies in [0, nr] (d = nr for an empty column) and
+// active_cols() reads index Ti <= nc, so the arrays hold max(nr, nc) + 1
+// entries and are zeroed and suffix-summed over all of them. The original
+// assumed nr == nc and a sentinel at gold_temp_v[ne]: it read one entry past
+// the input, left intervals[nc+1 .. nr] uninitialised when nr > nc, and
+// summed from nc - 1 down, which lost long gaps of tall matrices and counted
+// the empty columns twice for wide ones. For square matrices the results
+// are unchanged.
 int init_model(int nr, int nc, int ne, struct v_struct *gold_temp_v)
 {
-    size_t init_size = nr + 1;
-    if ( nc > nr ) {
-        init_size = nc + 1;
-    }
-	uint64_t* intervals = new uint64_t[init_size];
-	uint64_t* notsmaller = new uint64_t[init_size];
-	uint64_t* notsmallerweighted = new uint64_t[init_size];
-	for(uint64_t i = 0; i< nc+1 ; i++)
-	{
-		intervals [i] = 0;
-		notsmaller [i] = 0;
-		notsmallerweighted[i] = 0;
-	}
-	struct timeval starttime, midtime, endtime,timediff;
-	double elapsed=0;
+	const size_t init_size = (size_t) (nc > nr ? nc : nr) + 1;
+	uint64_t* intervals = new uint64_t[init_size]();
+	uint64_t* notsmaller = new uint64_t[init_size]();
+	uint64_t* notsmallerweighted = new uint64_t[init_size]();
 
-	uint64_t i=0;
-	for (uint64_t j=0; j<nc ; j++)
+	int64_t i = 0;
+	uint64_t skipped = 0;
+	for (int64_t j = 0; j < nc; j++)
 	{
-		uint64_t lasti = -1;
-		while(gold_temp_v[i].col == j)
+		int64_t lasti = -1;
+		while (i < ne && (int64_t) gold_temp_v[i].col == j)
 		{
-			uint64_t d = gold_temp_v[i].row - lasti - 1;
-			intervals[d] += 1;
-			lasti = gold_temp_v[i].row;
+			int64_t row = gold_temp_v[i].row;
+			// A duplicate (row <= lasti) would give a negative gap.
+			if (row > lasti && row < nr) {
+				intervals[row - lasti - 1] += 1;
+				lasti = row;
+			} else {
+				skipped++;
+			}
 			i++;
 		}
-		uint64_t d = nr - lasti - 1;
-		intervals[d] += 1;
+		intervals[nr - lasti - 1] += 1;
+	}
+	if (skipped > 0 || i != ne) {
+		fprintf(stderr, "init_model: %llu duplicate or out-of-range entries skipped, %lld of %d entries not reached\n",
+		        (unsigned long long) skipped, (long long) (ne - i), ne);
 	}
 
-	elapsed = ((midtime.tv_sec-starttime.tv_sec)*1000000 + midtime.tv_usec-starttime.tv_usec)/1000000.0;
-
-	notsmaller[nr] = intervals[nr];
-	notsmallerweighted[nr] = nr*intervals[nr];
-
-	for(uint64_t Ti = nc-1; Ti > 0 ; Ti--)
+	// Suffix sums over the whole array; entries above nr are zero.
+	notsmaller[init_size - 1] = intervals[init_size - 1];
+	notsmallerweighted[init_size - 1] = (uint64_t) (init_size - 1) * intervals[init_size - 1];
+	for (size_t d = init_size - 1; d-- > 0; )
 	{
-		notsmaller [Ti] = notsmaller [Ti + 1] + intervals[Ti];
-		notsmallerweighted[Ti] += notsmallerweighted [Ti + 1] + Ti*intervals[Ti];
+		notsmaller[d] = notsmaller[d + 1] + intervals[d];
+		notsmallerweighted[d] = notsmallerweighted[d + 1] + (uint64_t) d * intervals[d];
 	}
 
-    /*
-    std::cout << "notsmaller: ";
-    for (int i = 0; i < nr+1; i++) {
-        if (i % 1000 == 0) {
-            std::cout << notsmaller[i] << ", ";
-        }
-    }
-    std::cout <<  std::endl;
-    */
-
-	/*
-	for(uint64_t Ti = 1; Ti <= nc ; Ti++)
-	{
-		notsmaller [Ti] = notsmaller [Ti -1] + intervals[Ti];
-		notsmallerweighted[Ti] += notsmallerweighted [Ti - 1] + Ti*intervals[Ti];
-	}
-	*/
-
-
-	elapsed = ((endtime.tv_sec-starttime.tv_sec)*1000000 + endtime.tv_usec-starttime.tv_usec)/1000000.0;
 	*intervalsp = intervals;
 	*notsmallerp = notsmaller;
 	*notsmallerweightedp = notsmallerweighted;

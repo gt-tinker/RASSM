@@ -554,7 +554,33 @@ ATM<T, ITYPE> *read_mtx_matrix_atm(const char *mtx_file_name, std::vector<struct
     return atm;
 }
 
-// takes size in count
+// SplitMix64 finaliser (Steele, Lea, Flood 2014): a bijective 64-bit mix.
+inline uint64_t splitmix64(uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+// Value of dense element i: the top DENSE_FILL_BITS + 1 bits of
+// splitmix64(i), as a signed integer k in [-2^B, 2^B), scaled to k / 2^B in
+// [-1, 1). Every value is exactly representable in float and double, so both
+// builds multiply by the same operands, and the fill is deterministic and
+// independent of the thread count.
+template <typename T>
+inline T dense_fill_value(uint64_t i)
+{
+    const int64_t half = (int64_t) 1 << DENSE_FILL_BITS;
+    int64_t k = (int64_t) (splitmix64(i) >> (64 - (DENSE_FILL_BITS + 1))) - half;
+    return (T) ((double) k / (double) half);
+}
+
+// Dense operand of `size` elements (takes size in count), element i =
+// dense_fill_value(i). Hashed and signed so that every row is distinct and
+// outputs can cancel: the old (i % 100) / 100 fill had only 25 distinct rows
+// at a power-of-two K, so a kernel reading the wrong row could still produce
+// the right sums. (The ASpT baseline keeps its own fill.)
 template<typename T, typename ITYPE>
 T *generate_dense(size_t size)
 {
@@ -562,7 +588,7 @@ T *generate_dense(size_t size)
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {
-        m[i] = ((T) (i % 100)) / ((T) 100);
+        m[i] = dense_fill_value<T>((uint64_t) i);
     }
 
     return m;
@@ -595,7 +621,7 @@ T *generate_dense(ITYPE nrows, ITYPE ncols, ITYPE layers = 1)
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {
-        m[i] = ((T) (i % 100)) / ((T) 100);
+        m[i] = dense_fill_value<T>((uint64_t) i);
     }
 
     return m;
@@ -818,26 +844,120 @@ ITYPE are_equal( CSR<T, ITYPE> &A, DCSC<T, ITYPE> &B )
     return num_differences;
 }
 
+// Tolerance of one element of the SDDMM checks below (see config.h). With the
+// reference's magnitudes (absacc: sum of |term| the element summed through,
+// nterms: number of rounding steps, K + 1 for SDDMM) it is the rounding bound
+// check_simple uses for SpMM; without them, a strict relative tolerance.
+template <typename T>
+inline double check_element_bound(T a, T b, const double *absacc, size_t i, double nterms)
+{
+    const double eps = (double) std::numeric_limits<T>::epsilon();
+    double bound;
+    if ( absacc ) {
+        bound = CHECK_ROUNDING_FACTOR * eps * nterms * absacc[i];
+    } else {
+        double mag_a = a < 0 ? -(double) a : (double) a;
+        double mag_b = b < 0 ? -(double) b : (double) b;
+        bound = CHECK_NOMAG_REL_EPS * eps * (mag_a > mag_b ? mag_a : mag_b);
+    }
+    return bound < CHECK_ABS_TOLERANCE ? CHECK_ABS_TOLERANCE : bound;
+}
+
+// Elementwise comparison of a reference array A against a kernel's output B;
+// returns the number of mismatching entries (the first few are printed). An
+// entry mismatches when either value is not finite or |a - b| exceeds
+// check_element_bound().
 template <typename T, typename ITYPE>
-ITYPE are_equal( T *A, T *B, ITYPE size, double divider = 1.0 )
+ITYPE are_equal(T *A, T *B, ITYPE size, const double *absacc = nullptr, double nterms = 0.0)
 {
     ITYPE num_differences = 0;
     ITYPE num_zero = 0;
+    const int max_print = 5;
 
     for ( ITYPE i = 0; i < size; i++ ) {
-        T a = A[i] < 0 ? -1 * A[i] : A[i];
-        T b = B[i] < 0 ? -1 * B[i] : B[i];
-        T diff = (a - b) < 0 ? (b - a) : (a - b);
-        if ( diff / MAX(a, b) > 0.01 ) {
+        T a = A[i];
+        T b = B[i];
+        bool bad;
+        double diff = 0.0, bound = 0.0;
+        if ( !is_finite_value(a) || !is_finite_value(b) ) {
+            bad = true;
+        } else {
+            // Signed values: comparing magnitudes would hide a sign flip.
+            diff = (double) a - (double) b;
+            if ( diff < 0 ) { diff = -diff; }
+            bound = check_element_bound(a, b, absacc, (size_t) i, nterms);
+            bad = diff > bound;
+        }
+        if ( bad ) {
+            if ( num_differences < (ITYPE) max_print ) {
+                std::cerr << "Difference at " << (long long) i << ": E: " << a << " G: " << b
+                          << " |diff| " << diff << " bound " << bound << std::endl;
+            }
             num_differences++;
         }
-        if ( a == 0.0 && b == 0.0 ) {
+        if ( a == 0 && b == 0 ) {
             num_zero++;
         }
     }
 
     std::cout << "Total: " << size << " Zero count: " << num_zero << std::endl;
 
+    return num_differences;
+}
+
+// Permutation-invariant comparison, for SDDMM outputs written in a format's
+// own non-zero order (CSF: its value-array order, DCSC: column-major; CSR and
+// ATM use are_equal()).
+//
+// Both arrays are sorted and compared position by position: if some matching
+// pairs every reference value with an output within delta, so do the sorted
+// arrays, so a correct kernel passes. With magnitudes, delta is the LARGEST
+// per-element rounding bound (sorting loses which bound is whose); without,
+// each sorted pair gets are_equal()'s relative tolerance. It cannot catch a
+// correct value written to the wrong non-zero.
+//
+// Non-finite values are counted as mismatches up front and never sorted
+// (NaN breaks std::sort's strict weak ordering).
+template <typename T, typename ITYPE>
+ITYPE are_equal_multiset(T *A, T *B, ITYPE size, const double *absacc = nullptr, double nterms = 0.0)
+{
+    ITYPE num_nonfinite = 0;
+    for ( ITYPE i = 0; i < size; i++ ) {
+        if ( !is_finite_value(A[i]) || !is_finite_value(B[i]) ) {
+            if ( num_nonfinite < 5 ) {
+                std::cerr << "Non-finite at " << (long long) i << ": E: " << A[i] << " G: " << B[i] << std::endl;
+            }
+            num_nonfinite++;
+        }
+    }
+    if ( num_nonfinite > 0 ) { return num_nonfinite; }
+
+    std::vector<T> a(A, A + size);
+    std::vector<T> b(B, B + size);
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+
+    double delta = CHECK_ABS_TOLERANCE;
+    if ( absacc ) {
+        for ( ITYPE i = 0; i < size; i++ ) {
+            double bound = check_element_bound(A[i], B[i], absacc, (size_t) i, nterms);
+            if ( bound > delta ) { delta = bound; }
+        }
+    }
+
+    ITYPE num_differences = 0;
+    for ( ITYPE i = 0; i < size; i++ ) {
+        double diff = (double) a[i] - (double) b[i];
+        if ( diff < 0 ) { diff = -diff; }
+        double bound = absacc ? delta : check_element_bound(a[i], b[i], nullptr, 0, 0.0);
+        if ( diff > bound ) {
+            if ( num_differences < 5 ) {
+                std::cerr << "Difference at sorted position " << (long long) i << ": E: " << a[i]
+                          << " G: " << b[i] << " |diff| " << diff << " bound " << bound << std::endl;
+            }
+            num_differences++;
+        }
+    }
     return num_differences;
 }
 
@@ -872,26 +992,150 @@ ITYPE are_equal( CSR<T, ITYPE> &A, CSR<T, ITYPE> &B )
 }
 
 
+// Structural check on the tiling. verify_matrix_structure() only proves the
+// ATM holds each row's non-zeros, which any assignment of non-zeros to tiles
+// satisfies, so it cannot catch a tile-generator bug. This checks:
+//   - within a tile's run for one row, columns ascend
+//   - a row's runs concatenate to exactly its CSR segment, in tile order
+//     (the CSR-order-preserving property the paper claims in 3.3.1)
+//   - tiles within a panel occupy disjoint, ascending column ranges
+//   - panels partition the rows
 template <typename T, typename ITYPE>
-bool verify_matrix_structure( CSR<T, ITYPE> &A, ATM<T, ITYPE> &B )
+bool verify_atm_tiling(CSR<T, ITYPE> &A, ATM<T, ITYPE> &B, bool verbose = true)
+{
+    bool ok = true;
+    auto fail = [&](const std::string &msg) {
+        if ( verbose && ok ) { std::cout << "ATM tiling check failed: " << msg << std::endl; }
+        ok = false;
+    };
+
+    ITYPE expected_row = 0;
+    for ( ITYPE panel = 0; panel < B.num_panels && ok; panel++ ) {
+        if ( B.panel_start[panel] != expected_row ) {
+            fail("panel " + std::to_string(panel) + " starts at row " + std::to_string(B.panel_start[panel])
+                 + ", expected " + std::to_string(expected_row));
+            break;
+        }
+        expected_row = MIN(B.panel_start[panel] + B.panel_Ti[panel], B.nrows);
+
+        ITYPE num_tiles = B.panel_ptr[panel + 1] - B.panel_ptr[panel];
+        ITYPE base = B.panel_offset[panel];
+        ITYPE row_lo = B.panel_start[panel];
+        ITYPE row_hi = MIN(row_lo + B.panel_Ti[panel], B.nrows);
+
+        // Column extent of each tile, taken from the data rather than assumed.
+        std::vector<ITYPE> tile_min(num_tiles, std::numeric_limits<ITYPE>::max());
+        std::vector<ITYPE> tile_max(num_tiles, -1);
+
+        for ( ITYPE row = row_lo; row < row_hi && ok; row++ ) {
+            ITYPE cursor = A.row_ptr[row];
+            for ( ITYPE tile = 0; tile < num_tiles; tile++ ) {
+                ITYPE ptr = base + (row - row_lo) * num_tiles + tile;
+                ITYPE lo = B.tile_row_ptr[ptr], hi = B.tile_row_ptr[ptr + 1];
+                if ( lo > hi ) { fail("non-monotonic tile_row_ptr at row " + std::to_string(row)); break; }
+                if ( lo != cursor ) {
+                    fail("row " + std::to_string(row) + " tile " + std::to_string(tile)
+                         + " starts at " + std::to_string(lo) + ", expected " + std::to_string(cursor)
+                         + " (runs must concatenate in tile order)");
+                    break;
+                }
+                for ( ITYPE j = lo; j + 1 < hi; j++ ) {
+                    if ( B.cols[j] >= B.cols[j + 1] ) {
+                        fail("columns not ascending within row " + std::to_string(row)
+                             + " tile " + std::to_string(tile));
+                        break;
+                    }
+                }
+                if ( hi > lo ) {
+                    tile_min[tile] = MIN(tile_min[tile], B.cols[lo]);
+                    tile_max[tile] = MAX(tile_max[tile], B.cols[hi - 1]);
+                }
+                cursor = hi;
+            }
+            if ( ok && cursor != A.row_ptr[row + 1] ) {
+                fail("row " + std::to_string(row) + " runs end at " + std::to_string(cursor)
+                     + ", expected " + std::to_string(A.row_ptr[row + 1]));
+            }
+        }
+
+        // Tiles must occupy disjoint, ascending column ranges.
+        ITYPE prev_max = -1;
+        for ( ITYPE tile = 0; tile < num_tiles && ok; tile++ ) {
+            if ( tile_max[tile] < 0 ) { continue; }      // empty tile
+            if ( tile_min[tile] <= prev_max ) {
+                fail("panel " + std::to_string(panel) + " tile " + std::to_string(tile)
+                     + " column range [" + std::to_string(tile_min[tile]) + ","
+                     + std::to_string(tile_max[tile]) + "] overlaps the previous tile");
+            }
+            prev_max = tile_max[tile];
+        }
+    }
+
+    if ( ok && expected_row != B.nrows ) {
+        fail("panels cover " + std::to_string(expected_row) + " rows, matrix has " + std::to_string(B.nrows));
+    }
+    return ok;
+}
+
+// The structure checks below collect each row's (column, value) pairs from
+// the CSR and from the format under test, and compare them as sorted lists.
+template <typename T, typename ITYPE>
+using RowPairs = std::vector<std::vector<std::pair<ITYPE, T>>>;
+
+template <typename T, typename ITYPE>
+RowPairs<T, ITYPE> csr_row_pairs(CSR<T, ITYPE> &csr)
+{
+    RowPairs<T, ITYPE> m(csr.nrows);
+    for ( ITYPE row = 0; row < csr.nrows; row++ ) {
+        for ( ITYPE ptr = csr.row_ptr[row]; ptr < csr.row_ptr[row + 1]; ptr++ ) {
+            m[row].push_back(std::pair<ITYPE, T>(csr.cols[ptr], csr.vals[ptr]));
+        }
+    }
+    return m;
+}
+
+// Sorts both sides' rows and compares them; reports each mismatching row
+// (its first difference) under `label`.
+template <typename T, typename ITYPE>
+bool same_row_pairs(const char *label, RowPairs<T, ITYPE> &expected, RowPairs<T, ITYPE> &got)
+{
+    bool check = true;
+    for ( size_t row = 0; row < expected.size(); row++ ) {
+        std::sort(expected[row].begin(), expected[row].end());
+        std::sort(got[row].begin(), got[row].end());
+
+        if ( expected[row].size() != got[row].size() ) {
+            std::cout << label << " Row " << row << " mismatch in number of active cols -- E: "
+                      << expected[row].size() << " G: " << got[row].size() << std::endl;
+            check = false;
+            continue;   // sizes differ: indexing `got` by the expected size is UB
+        }
+
+        for ( size_t it = 0; it < expected[row].size(); it++ ) {
+            if ( expected[row][it].first != got[row][it].first ) {
+                std::cout << label << " Row: " << row << " Missing Column: " << expected[row][it].first << std::endl;
+                check = false;
+                break;
+            } else if ( expected[row][it].second != got[row][it].second ) {
+                std::cout << label << " Row: " << row << " Col: " << expected[row][it].first << " value mismatch"
+                          << " -- E: " << expected[row][it].second << " G: " << got[row][it].second << std::endl;
+                check = false;
+                break;
+            }
+        }
+    }
+    return check;
+}
+
+template <typename T, typename ITYPE>
+bool verify_matrix_structure(CSR<T, ITYPE> &A, ATM<T, ITYPE> &B)
 {
     if ( A.nrows != B.nrows || A.ncols != B.ncols || A.nnzs != B.nnzs ) {
         return false;
     }
 
-    ITYPE num_rows = A.nrows;
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_csr( num_rows, std::vector<std::pair<ITYPE, T>>() );
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_atm( num_rows, std::vector<std::pair<ITYPE, T>>() );
-
-    for ( ITYPE row = 0; row < A.nrows; row++ ) {
-        ITYPE row_start = A.row_ptr[row];
-        ITYPE row_end = A.row_ptr[row + 1];
-        for ( ITYPE row_ptr = row_start; row_ptr < row_end; row_ptr++ ) {
-            ITYPE col = A.cols[row_ptr];
-            m_csr[row].push_back( std::pair<ITYPE, T>(col, A.vals[row_ptr]) );
-        }
-    }
-
+    RowPairs<T, ITYPE> m_csr = csr_row_pairs(A);
+    RowPairs<T, ITYPE> m_atm(A.nrows);
     for ( ITYPE panel = 0; panel < B.num_panels; panel++ ) {
         ITYPE panel_num_tiles = B.panel_ptr[panel + 1] - B.panel_ptr[panel];
 
@@ -902,112 +1146,53 @@ bool verify_matrix_structure( CSR<T, ITYPE> &A, ATM<T, ITYPE> &B )
         for ( ITYPE tile = 0; tile < panel_num_tiles; tile++ ) {
             for ( ITYPE row = panel_start; row < MIN(panel_start + panel_Ti, B.nrows); row++ ) {
                 ITYPE i = row - panel_start;
-                // ITYPE row = panel_start + i;
-                ITYPE ptr = panel_offset + ( i * panel_num_tiles ) + tile;
-                ITYPE row_start = B.tile_row_ptr[ptr];
-                ITYPE row_end = B.tile_row_ptr[ptr + 1];
-                for ( ITYPE j = row_start; j < row_end; j++ ) {
-                    ITYPE col = B.cols[j];
-                    m_atm[row].push_back( std::pair<ITYPE, T>(col, B.vals[j]) );
-                    // std::cout << "Adding: (" << row << ", " << col << ")" << " ptr: " << j << std::endl;
+                ITYPE ptr = panel_offset + (i * panel_num_tiles) + tile;
+                for ( ITYPE j = B.tile_row_ptr[ptr]; j < B.tile_row_ptr[ptr + 1]; j++ ) {
+                    m_atm[row].push_back(std::pair<ITYPE, T>(B.cols[j], B.vals[j]));
                 }
             }
         }
     }
 
-    bool check = true;
-    for (ITYPE row = 0; row < num_rows; row++) {
-        std::sort( m_csr[row].begin(), m_csr[row].end() );
-        std::sort( m_atm[row].begin(), m_atm[row].end() );
-
-        if (m_csr[row].size() != m_atm[row].size() ) {
-            std::cout << "ATM Row" << row << " mismatch in number of active cols " << std::endl;
-        }
-
-        ITYPE ncols = m_csr[row].size();
-
-        for (ITYPE it = 0; it < ncols; it++) {
-            if (m_csr[row][it].first != m_atm[row][it].first) {
-                std::cout << "ATM Row: " << row << " Missing Column: " << m_csr[row][it].first << std::endl;
-                check = false;
-                break;
-            } else if (m_csr[row][it].second != m_atm[row][it].second) {
-                std::cout << "ATM Row: " << row << " Col: " << m_csr[row][it].first << " value mismatch" << " -- E: " << m_csr[row][it].second << " G: " << m_atm[row][it].second << std::endl;
-                check = false;
-                break;
-            }
-        }
-    }
-
-    return check;
+    return same_row_pairs("ATM", m_csr, m_atm);
 }
 
 template <typename T, typename ITYPE>
 bool verify_matrix_structure(CSR<T, ITYPE> &csr, CSF<T, ITYPE> &csf)
 {
-
-    ITYPE num_rows = csr.nrows;
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_csr( num_rows, std::vector<std::pair<ITYPE, T>>() );
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_atm( num_rows, std::vector<std::pair<ITYPE, T>>() );
-
-    for ( ITYPE row = 0; row < csr.nrows; row++ ) {
-        ITYPE row_start = csr.row_ptr[row];
-        ITYPE row_end = csr.row_ptr[row + 1];
-        for ( ITYPE row_ptr = row_start; row_ptr < row_end; row_ptr++ ) {
-            ITYPE col = csr.cols[row_ptr];
-            m_csr[row].push_back( std::pair<ITYPE, T>(col, csr.vals[row_ptr]) );
-        }
+    if ( csr.nrows != csf.nrows || csr.ncols != csf.ncols ) {
+        std::cout << "CSF dimensions " << csf.nrows << " x " << csf.ncols << " differ from the CSR's "
+                  << csr.nrows << " x " << csr.ncols << std::endl;
+        return false;
     }
 
+    ITYPE num_rows = csr.nrows;
+    RowPairs<T, ITYPE> m_csr = csr_row_pairs(csr);
+    RowPairs<T, ITYPE> m_csf(num_rows);
 
     ITYPE *A1_pos = csf.indices[0][0];
-    ITYPE *A1_crd = csf.indices[0][1];
     ITYPE *A2_pos = csf.indices[1][0];
-    ITYPE *A2_crd = csf.indices[1][1];
     ITYPE *A3_pos = csf.indices[2][0];
     ITYPE *A3_crd = csf.indices[2][1];
     ITYPE *A4_pos = csf.indices[3][0];
     ITYPE *A4_crd = csf.indices[3][1];
 
-    for (ITYPE tile_row_ptr = A1_pos[0]; tile_row_ptr < A1_pos[1]; tile_row_ptr++) {
-        ITYPE tile_row = A1_crd[tile_row_ptr];
-        for (ITYPE tile_col_ptr = A2_pos[tile_row_ptr]; tile_col_ptr < A2_pos[tile_row_ptr + 1]; tile_col_ptr++) {
-            ITYPE tile_col = A2_crd[tile_col_ptr];
-            for (ITYPE row_ptr = A3_pos[tile_col_ptr]; row_ptr < A3_pos[tile_col_ptr + 1]; row_ptr++) {
+    for ( ITYPE tile_row_ptr = A1_pos[0]; tile_row_ptr < A1_pos[1]; tile_row_ptr++ ) {
+        for ( ITYPE tile_col_ptr = A2_pos[tile_row_ptr]; tile_col_ptr < A2_pos[tile_row_ptr + 1]; tile_col_ptr++ ) {
+            for ( ITYPE row_ptr = A3_pos[tile_col_ptr]; row_ptr < A3_pos[tile_col_ptr + 1]; row_ptr++ ) {
                 ITYPE row = A3_crd[row_ptr];
-                for (ITYPE col_ptr = A4_pos[row_ptr]; col_ptr < A4_pos[row_ptr + 1]; col_ptr++) {
-                    ITYPE col = A4_crd[col_ptr];
-                    m_atm[row].push_back( std::pair<ITYPE, T>(col, csf.vals[col_ptr]) );
+                if ( row < 0 || row >= num_rows ) {
+                    std::cout << "CSF row index " << row << " out of range [0, " << num_rows << ")" << std::endl;
+                    return false;
+                }
+                for ( ITYPE col_ptr = A4_pos[row_ptr]; col_ptr < A4_pos[row_ptr + 1]; col_ptr++ ) {
+                    m_csf[row].push_back(std::pair<ITYPE, T>(A4_crd[col_ptr], csf.vals[col_ptr]));
                 }
             }
         }
     }
 
-    bool check = true;
-    for (ITYPE row = 0; row < num_rows; row++) {
-        std::sort( m_csr[row].begin(), m_csr[row].end() );
-        std::sort( m_atm[row].begin(), m_atm[row].end() );
-
-        if (m_csr[row].size() != m_atm[row].size() ) {
-            std::cout << "ATM Row" << row << " mismatch in number of active cols " << std::endl;
-        }
-
-        ITYPE ncols = m_csr[row].size();
-
-        for (ITYPE it = 0; it < ncols; it++) {
-            if (m_csr[row][it].first != m_atm[row][it].first) {
-                std::cout << "ATM Row: " << row << " Missing Column: " << m_csr[row][it].first << std::endl;
-                check = false;
-                break;
-            } else if (m_csr[row][it].second != m_atm[row][it].second) {
-                std::cout << "ATM Row: " << row << " Col: " << m_csr[row][it].first << " value mismatch" << " -- E: " << m_csr[row][it].second << " G: " << m_atm[row][it].second << std::endl;
-                check = false;
-                break;
-            }
-        }
-    }
-
-    return check;
+    return same_row_pairs("CSF", m_csr, m_csf);
 }
 
 template <typename T, typename ITYPE>
@@ -1015,58 +1200,31 @@ bool verify_matrices(CSR<T, ITYPE> &csr, DCSC<T, ITYPE> &dcsc)
 {
     std::cout << "Verifying DCSC Matrix" << std::endl;
 
+    if ( csr.nrows != dcsc.nrows || csr.ncols != dcsc.ncols ) {
+        std::cout << "DCSC dimensions " << dcsc.nrows << " x " << dcsc.ncols << " differ from the CSR's "
+                  << csr.nrows << " x " << csr.ncols << std::endl;
+        return false;
+    }
+
     ITYPE num_rows = csr.nrows;
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_csr( num_rows, std::vector<std::pair<ITYPE, T>>() );
-    std::vector<std::vector<std::pair<ITYPE, T>>> m_dcsc( num_rows, std::vector<std::pair<ITYPE, T>>() );
+    RowPairs<T, ITYPE> m_csr = csr_row_pairs(csr);
+    RowPairs<T, ITYPE> m_dcsc(num_rows);
 
-    for (ITYPE row = 0; row < csr.nrows; row++) {
-        ITYPE row_start = csr.row_ptr[row];
-        ITYPE row_end = csr.row_ptr[row + 1];
-        for (ITYPE ptr = row_start; ptr < row_end; ptr++) {
-            ITYPE col = csr.cols[ptr];
-            m_csr[row].push_back( std::pair<ITYPE, T>(col, csr.vals[ptr]) );
-        }
-    }
-
-    for (ITYPE panel = 0; panel < dcsc.num_segments; panel++) {
-        ITYPE panel_start = dcsc.aux[panel];
-        ITYPE panel_end = dcsc.aux[panel + 1];
-        for (ITYPE j = panel_start; j < panel_end; j++) {
+    for ( ITYPE panel = 0; panel < dcsc.num_segments; panel++ ) {
+        for ( ITYPE j = dcsc.aux[panel]; j < dcsc.aux[panel + 1]; j++ ) {
             ITYPE col = dcsc.cols[j];
-            ITYPE col_start = dcsc.col_ptr[j];
-            ITYPE col_end = dcsc.col_ptr[j + 1];
-            for (ITYPE ptr = col_start; ptr < col_end; ptr++) {
+            for ( ITYPE ptr = dcsc.col_ptr[j]; ptr < dcsc.col_ptr[j + 1]; ptr++ ) {
                 ITYPE row = dcsc.rows[ptr];
-                m_dcsc[row].push_back( std::pair<ITYPE, T>(col, dcsc.vals[ptr]) );
+                if ( row < 0 || row >= num_rows ) {
+                    std::cout << "DCSC row index " << row << " out of range [0, " << num_rows << ")" << std::endl;
+                    return false;
+                }
+                m_dcsc[row].push_back(std::pair<ITYPE, T>(col, dcsc.vals[ptr]));
             }
         }
     }
 
-    bool check = true;
-    for (ITYPE row = 0; row < num_rows; row++) {
-        std::sort( m_csr[row].begin(), m_csr[row].end() );
-        std::sort( m_dcsc[row].begin(), m_dcsc[row].end() );
-
-        if (m_csr[row].size() != m_dcsc[row].size() ) {
-            std::cout << "DCSC Row" << row << " mismatch in number of active cols " << std::endl;
-        }
-
-        ITYPE ncols = m_csr[row].size();
-
-        for (ITYPE it = 0; it < ncols; it++) {
-            if (m_csr[row][it].first != m_dcsc[row][it].first) {
-                std::cout << "DCSC Row: " << row << " Missing Column: " << m_csr[row][it].first << std::endl;
-                check = false;
-                break;
-            } else if (m_csr[row][it].second != m_dcsc[row][it].second) {
-                std::cout << "DCSC Row: " << row << " Col: " << m_csr[row][it].first << " value mismatch" << std::endl;
-                check = false;
-                break;
-            }
-        }
-    }
-
-    return check;
+    return same_row_pairs("DCSC", m_csr, m_dcsc);
 }
 
 #endif // READER_H

@@ -166,11 +166,12 @@ static void reset_matrix_helper(T **arr, size_t size, ITYPE layers)
 
 #ifdef RUN_CORRECTNESS_CHECK
 #define RUN_CHECK(f, A, Ti, Tk) {                                                                                                           \
-                                    T *check_O = (T *) alloc_aligned(nrows * (feature + PADDING_C) * sizeof(T) );   \
-                                    T *O = (T *) alloc_aligned(nrows * (feature + PADDING_C) * sizeof(T) );          \
+                                    size_t check_count = (size_t) nrows * (size_t) (feature + PADDING_C);                                    \
+                                    T *check_O = (T *) alloc_aligned( check_count * sizeof(T) );                                            \
+                                    T *O = (T *) alloc_aligned( check_count * sizeof(T) );                                                  \
                                                                                                                                             \
-                                    reset_matrix_helper<T, ITYPE>( check_O, (size_t) (nrows * (feature + PADDING_C)) );                     \
-                                    reset_matrix_helper<T, ITYPE>( O, (size_t) (nrows * (feature + PADDING_C)) );                           \
+                                    reset_matrix_helper<T, ITYPE>( check_O, check_count );                                                  \
+                                    reset_matrix_helper<T, ITYPE>( O, check_count );                                                        \
                                                                                                                                             \
                                     f<T, ITYPE>( *A, B[0], O, feature, Ti, Tk, chunk_size );                                                \
                                     auto check_result = check_simple<T, ITYPE>( *S_csr, B[0], check_O, feature, O );                        \
@@ -268,11 +269,11 @@ void data_movement_experiment( std::string mtx_filename, ITYPE feature, ITYPE Ti
 
     }
 
-    size_t sizeB = ncols * (feature + PADDING_B) * sizeof(T);
+    size_t sizeB = (size_t) ncols * (size_t) (feature + PADDING_B) * sizeof(T);
     size_t sizeB_rounded = CEIL(sizeB, PAGE_SIZE) * PAGE_SIZE;
     size_t countB = CEIL(sizeB_rounded, sizeof(T));
 
-    size_t sizeC = nrows * (feature + PADDING_C) * sizeof(T);
+    size_t sizeC = (size_t) nrows * (size_t) (feature + PADDING_C) * sizeof(T);
     size_t sizeC_rounded = CEIL(sizeC, PAGE_SIZE) * PAGE_SIZE;
     size_t countC = CEIL(sizeC_rounded, sizeof(T));
 
@@ -724,15 +725,15 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
 
 
     // input dense arrays
-    size_t sizeB = ncols * (feature + PADDING_B) * sizeof(T);
+    size_t sizeB = (size_t) ncols * (size_t) (feature + PADDING_B) * sizeof(T);
     size_t sizeB_rounded = CEIL(sizeB, PAGE_SIZE) * PAGE_SIZE;
     size_t countB = CEIL(sizeB_rounded, sizeof(T));
 
-    size_t sizeC = nrows * (feature + PADDING_C) * sizeof(T);
+    size_t sizeC = (size_t) nrows * (size_t) (feature + PADDING_C) * sizeof(T);
     size_t sizeC_rounded = CEIL(sizeC, PAGE_SIZE) * PAGE_SIZE;
     size_t countC = CEIL(sizeC_rounded, sizeof(T));
 
-    size_t sizeO = nnzs * sizeof(T);
+    size_t sizeO = (size_t) nnzs * sizeof(T);
     size_t sizeO_rounded = CEIL(sizeO, PAGE_SIZE) * PAGE_SIZE;
     size_t countO = CEIL(sizeO_rounded, sizeof(T));
 

@@ -125,6 +125,25 @@ extern ITYPE CACHE_NUM_WAYS;
 
 // #define LARGE_ARRAY      // uncomment this to allocate a single large array of layers * matrix size
 
+// Tolerance of the correctness checks (check_simple in spmm/simple.h;
+// are_equal / are_equal_multiset in Reader.h). An output fails when it is NaN
+// or infinite, or when
+//     |reference - result| > max( CHECK_ROUNDING_FACTOR * eps(T) * n * absacc,
+//                                 CHECK_ABS_TOLERANCE )
+// with n the number of terms summed and absacc the sum of their magnitudes
+// (recorded by the reference): the worst-case rounding error of any summation
+// order with a 4x margin. A correct kernel passes; one dropped non-zero fails.
+#define CHECK_ROUNDING_FACTOR 4.0
+#define CHECK_ABS_TOLERANCE 1e-9
+
+// Fallback for are_equal / are_equal_multiset without magnitudes: a relative
+// tolerance of CHECK_NOMAG_REL_EPS * eps(T).
+#define CHECK_NOMAG_REL_EPS 1e5
+
+// The dense operands (generate_dense, Reader.h) hold k / 2^DENSE_FILL_BITS in
+// [-1, 1), exactly representable in float and double.
+#define DENSE_FILL_BITS 23
+
 // Pattern matrices get (rand() % SYNTHETIC_VALUE_RANGE) / SYNTHETIC_VALUE_RANGE
 // per stored entry (Reader.h), the same values the ASpT baseline draws.
 #define SYNTHETIC_VALUE_RANGE 1048576

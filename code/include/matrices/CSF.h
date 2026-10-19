@@ -44,15 +44,10 @@ class CSF
 
         auto *A = this;
 
-        ITYPE *A1_pos = (ITYPE *)(A->indices[0][0]);
-        ITYPE *A1_crd = (ITYPE *)(A->indices[0][1]);
-        ITYPE *A2_pos = (ITYPE *)(A->indices[1][0]);
-        ITYPE *A2_crd = (ITYPE *)(A->indices[1][1]);
-        ITYPE *A3_pos = (ITYPE *)(A->indices[2][0]);
-        ITYPE *A3_crd = (ITYPE *)(A->indices[2][1]);
-        ITYPE *A4_pos = (ITYPE *)(A->indices[3][0]);
-        ITYPE *A4_crd = (ITYPE *)(A->indices[3][1]);
-        T *A_vals = (T *)(A->vals);
+        // The index arrays are allocated below (A->indices[m][k] and
+        // A->vals are not set yet, so they are not read).
+        ITYPE *A1_pos, *A1_crd, *A2_pos, *A2_crd, *A3_pos, *A3_crd, *A4_pos, *A4_crd;
+        T *A_vals;
 
         A1_pos = (ITYPE *)malloc(sizeof(ITYPE) * 2);
         A1_pos[0] = 0;
@@ -218,6 +213,22 @@ class CSF
         A->indices[3][1] = (ITYPE *)(A4_crd);
         A->vals = (T *)A_vals;
     }
+
+    ~CSF()
+    {
+        for (ITYPE i = 0; i < this->order; i++) {
+            free(this->indices[i][0]);
+            free(this->indices[i][1]);
+            free(this->indices[i]);
+        }
+        free(this->indices);
+        free(this->dimensions);
+        free(this->vals);
+    }
+
+    // Owns its arrays; nothing copies a CSF.
+    CSF(const CSF &) = delete;
+    CSF &operator=(const CSF &) = delete;
 
 }; // class CSF
 
