@@ -7,10 +7,16 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <libgen.h>     // basename()
 // #include <xmmintrin.h>
 
+#if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
+#endif
+// No MKL function is used in this file, so mkl.h is only included on request.
+#ifdef RASSM_USE_MKL
 #include "mkl.h"
+#endif
 #include <time.h>
 #include <omp.h>
 #include <sys/time.h>
@@ -21,8 +27,10 @@
 
 #include <cstdlib>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <set>
+#include <vector>
 
 #include "utils/Statistics.h"
 
@@ -43,7 +51,9 @@ double time_in_mill_now() {
 
 #define ERR fprintf(stderr, "ERR\n");
 
-#define CLOCK_FREQUENCY ((double) (2.6E9))
+// The same counter frequency as RASSM (utils/util.h), so the two report
+// comparable times.
+#define CLOCK_FREQUENCY (clock_frequency())
 #define ALLOC_ALIGNMENT 64
 
 // #define OMP_SCHEDULE static
@@ -253,10 +263,25 @@ void ready(int argc, char **argv)
 	printf("ITER: %d\n", ITER);
 	printf("running_sddmm: %d\n", running_sddmm);
 
+	// Per-thread scratch arrays are sized for MAX_NTHREAD threads and the
+	// long-row accumulator for MAX_FEATURE columns.
+	if (NTHREAD < 1 || NTHREAD > MAX_NTHREAD) {
+		fprintf(stderr, "ASpT supports 1 to %d threads, got %d\n", MAX_NTHREAD, NTHREAD);
+		exit(EXIT_FAILURE);
+	}
+	if (sc < 1 || sc > MAX_FEATURE) {
+		fprintf(stderr, "ASpT supports a feature size of 1 to %d, got %d\n", MAX_FEATURE, sc);
+		exit(EXIT_FAILURE);
+	}
+
     std::cout << "NTHREADS: " << NTHREAD << std::endl;
     omp_set_num_threads(NTHREAD);
 
 	fp = fopen(argv[1], "r");
+	if (fp == NULL) {
+		fprintf(stderr, "Cannot open matrix file %s\n", argv[1]);
+		exit(EXIT_FAILURE);
+	}
 	fgets(buf, 300, fp);
 	if(strstr(buf, "symmetric") != NULL || strstr(buf, "Hermitian") != NULL) sflag = 1; // symmetric
 	else sflag = 0;
@@ -363,9 +388,9 @@ temp_v[i].val = 1.0f;
 	// csr_e0 = (ITYPE *)malloc(sizeof(ITYPE)*ne);
 	// csr_ev0 = (FTYPE *)malloc(sizeof(FTYPE)*ne);
 
-    csr_v = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE)*(nr+1) );
-	csr_e0 = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE)*ne );
-	csr_ev0 = (FTYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(FTYPE)*ne );
+    csr_v = (ITYPE *) alloc_aligned(sizeof(ITYPE)*(nr+1) );
+	csr_e0 = (ITYPE *) alloc_aligned(sizeof(ITYPE)*ne );
+	csr_ev0 = (FTYPE *) alloc_aligned(sizeof(FTYPE)*ne );
 
 
 	memset(csr_v, 0, sizeof(ITYPE)*(nr+1));
@@ -385,8 +410,8 @@ temp_v[i].val = 1.0f;
 	// csr_ev = (FTYPE *)malloc(sizeof(FTYPE)*ne);
 
 
-	csr_e = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE)*ne );
-	csr_ev = (FTYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(FTYPE)*ne );
+	csr_e = (ITYPE *) alloc_aligned(sizeof(ITYPE)*ne );
+	csr_ev = (FTYPE *) alloc_aligned(sizeof(FTYPE)*ne );
 
 	fprintf(stdout,"%d,%d,%d\n",nr0,nc,ne);
 	// printf("M: %ld\nN: %ld\nNNZ: %ld\n", nr0, nc, ne);
@@ -1018,6 +1043,9 @@ void reset_matrix(FTYPE **arr, int layers, size_t size)
 
 void check_correctness(FTYPE *I, FTYPE *O, FTYPE *O2)
 {
+    // Sum of |term| per output element, for a rounding-error bound below.
+    std::vector<double> absacc((size_t) sc * (size_t) nr0, 0.0);
+
     for ( ITYPE i = 0; i < (sc * nr0); i++ ) {
         O[i] = 0;
         O2[i] = 0;
@@ -1032,7 +1060,9 @@ void check_correctness(FTYPE *I, FTYPE *O, FTYPE *O2)
             ITYPE j = csr_e0[j0];
 
             for (ITYPE k = 0; k < sc; k++) {
-                O2[i * sc + k] += csr_ev0[j0] * I[ j * sc + k ];
+                FTYPE term = csr_ev0[j0] * I[ j * sc + k ];
+                O2[i * sc + k] += term;
+                absacc[i * sc + k] += (double) (term < 0 ? -term : term);
             }
         }
     }
@@ -1047,6 +1077,16 @@ void check_correctness(FTYPE *I, FTYPE *O, FTYPE *O2)
 
             T diff = ((a-b) < 0 ? (b-a) : (a-b));
             T max = (a > b ? a : b);
+
+            // A difference within the rounding error of the summation is not
+            // an error. Without this, outputs that cancel to about 1e-16 (rows
+            // with +1 and -1 values) failed the 1% relative test below, and
+            // the run stopped.
+            ITYPE nterms = csr_v[i + 1] - csr_v[i];
+            double bound = 4.0 * (double) std::numeric_limits<FTYPE>::epsilon() * (double) nterms * absacc[index];
+            if ( bound < 1e-9 ) { bound = 1e-9; }
+            if ( (double) diff <= bound ) { continue; }
+
             if ( diff / max > 0.01 ) {
                 // std::cout << "ERROR in computation E: " << O2[index] << " G: " << O[index] << std::endl;
                 std::cout << "ERROR in computation: E: " << O2[index] << " G: " << O[index] << " index: " << index << " Matrix: " << basename(in_file) << std::endl;
@@ -1090,8 +1130,8 @@ void mprocess()
     FTYPE *check;
     FTYPE *aspt_check;
 
-	check = (FTYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeC_rounded);
-    aspt_check = (FTYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeC_rounded);
+	check = (FTYPE *) alloc_aligned(sizeC_rounded);
+    aspt_check = (FTYPE *) alloc_aligned(sizeC_rounded);
 
 	// size_t sizeB = ((size_t) nc) * ((size_t) sc) * ((size_t) layers) * ((size_t) sizeof(FTYPE));
 	// size_t sizeC = ((size_t) nr) * ((size_t) sc) * ((size_t) layers) * ((size_t) sizeof(FTYPE));
@@ -1099,16 +1139,16 @@ void mprocess()
 	// int64_t countC = ((int64_t) nr) * ((int64_t) sc);
 
 #ifdef LARGE_ALLOC
-	FTYPE *B = (FTYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeB_alloc );
-	FTYPE *C = (FTYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeC_alloc );
+	FTYPE *B = (FTYPE *) alloc_aligned(sizeB_alloc );
+	FTYPE *C = (FTYPE *) alloc_aligned(sizeC_alloc );
 #else
     FTYPE *B[layers];
     FTYPE *C[layers];
 	FTYPE *O[layers];
 
     for ( int i = 0; i < layers; i++ ) {
-        B[i] = (FTYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeB_rounded );
-        C[i] = (FTYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeC_rounded );
+        B[i] = (FTYPE *) alloc_aligned(sizeB_rounded );
+        C[i] = (FTYPE *) alloc_aligned(sizeC_rounded );
     }
 #endif
 
