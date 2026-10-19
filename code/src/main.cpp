@@ -33,7 +33,7 @@ int main(int argc, char *argv[])
         ("Tj", boost::program_options::value<ITYPE>()->default_value(512), "J dimension tile size")
         ("Tk", boost::program_options::value<ITYPE>()->default_value(512), "K dimension tile size")
         ("feature,f", boost::program_options::value<ITYPE>()->default_value(128), "Default number of columns in the dense matrix")
-        ("numruns, n", boost::program_options::value<ITYPE>()->default_value(10), "Number of runs to perform for each multiplication")
+        ("numruns,n", boost::program_options::value<ITYPE>()->default_value(10), "Number of runs to perform for each multiplication")
         ("residue,r", boost::program_options::value<bool>()->default_value(true), "Run Residue Tile Creation")
         ("Ri", boost::program_options::value<ITYPE>()->default_value(64), "Residue matrix tile size is RxR")
         ("Rj", boost::program_options::value<ITYPE>()->default_value(64), "Residue matrix tile size is RxR")
@@ -61,9 +61,16 @@ int main(int argc, char *argv[])
         ("runcheck", boost::program_options::value<bool>()->default_value(false), "run correctness check");
 
 
+    // An unknown option, a bad value or a repeated option used to abort with
+    // an uncaught exception and no message.
     boost::program_options::variables_map options;
-    boost::program_options::store(boost::program_options::parse_command_line(argc, argv, desc), options);
-    boost::program_options::notify(options);
+    try {
+        boost::program_options::store(boost::program_options::parse_command_line(argc, argv, desc), options);
+        boost::program_options::notify(options);
+    } catch ( const std::exception &e ) {
+        std::cerr << "[ERROR]: " << e.what() << std::endl << desc << std::endl;
+        return EXIT_FAILURE;
+    }
 
     bool residue = true;            // control residue matrix construction is enabled
     bool runcheck = false;
@@ -201,13 +208,29 @@ int main(int argc, char *argv[])
         print_error_exit("--resolution must be positive and divide --Ri and --Rj (got %d)\n", (int) resolution);
     }
 
+    // tile_row_ptr assumes a panel's tiles in ascending column order, which
+    // sorting by size breaks: the ATM would no longer match the tiling.
+    if ( sort_tiles ) {
+        print_error_exit("--sort-tiles is not supported: the ATM needs a panel's tiles in column order\n");
+    }
+    if ( kernel != "spmm" && kernel != "sddmm" ) {
+        print_error_exit("Unknown kernel: %s (spmm or sddmm)\n", kernel.c_str());
+    }
+    // The J-Stream SpMM kernel works on 32 columns of the dense matrices at a
+    // time and has no remainder loop.
+    if ( run_mode == runtype::JSTREAM && kernel == "spmm" && (f % 32) != 0 ) {
+        print_error_exit("JSTREAM needs --feature to be a multiple of 32 (got %d)\n", (int) f);
+    }
+
+    std::cout << "Counter frequency: " << clock_frequency() / 1e9 << " GHz" << std::endl;
     std::cout << "Matrix: " << mtx_name << std::endl;
 
     omp_set_num_threads( (int) num_threads );
 
 
-    // Flush about 80MiB per core of data for the flush
-    init_cache_flush( DEFAULT_CACHE_FLUSH_SIZE * num_threads );
+    // Flush about 80MiB per core of data for the flush (in 64 bits: the
+    // product overflowed int32 at 256 threads)
+    init_cache_flush( (size_t) DEFAULT_CACHE_FLUSH_SIZE * (size_t) num_threads );
 
     ITYPE num_panels = 0;
     ITYPE *num_panels_per_thread = nullptr;
@@ -238,6 +261,7 @@ int main(int argc, char *argv[])
         start_time = std::chrono::high_resolution_clock::now();
         spm = new CSR<TYPE, ITYPE>( global_nrows, global_ncols, global_nnzs, global_locs, global_vals, build_inplace );
         end_time = std::chrono::high_resolution_clock::now();
+        diff = (end_time - start_time);
         print_status("Matrix Generation Time %f\n", diff.count() );
 
         start_time = std::chrono::high_resolution_clock::now();
@@ -283,6 +307,7 @@ int main(int argc, char *argv[])
             temp[i].val = global_vals[i];
             temp[i].row = global_locs[i].first;
             temp[i].col = global_locs[i].second;
+            temp[i].grp = 0;    // compare2 sorts by grp first
         }
         std::qsort(temp, global_nnzs, sizeof(struct v_struct), compare2);
         init_model(global_nrows, global_ncols, global_nnzs, temp);
@@ -308,7 +333,9 @@ int main(int argc, char *argv[])
     } else if (run_mode == runtype::CSR_32 || run_mode == runtype::CSF_UO || run_mode == runtype::CSF_US) {
         // no pre-processing required for these modes
     } else {  // not running residue matrix tile generation
-        parse_matrix_header<TYPE, ITYPE>( mtx_file.c_str(), &global_nrows, &global_ncols, &global_nnzs );
+        // global_nnzs is the reader's count. Re-reading the header here set it
+        // to the stored count, half the entries of a symmetric matrix, so MKL
+        // ran on part of the matrix.
         ITYPE max_panel_size = CEIL(global_nrows, num_threads);
         Ti = MIN( Ti, max_panel_size );
         Tk = MIN(f, Tk);
@@ -325,7 +352,7 @@ int main(int argc, char *argv[])
     if (kernel == "spmm") {
         data_movement_experiment<TYPE, ITYPE>( mtx_file, f, Ti, Tj, Tk, n, num_threads, chunk_size, layers, num_panels, num_panels_per_thread, work_list, processed_worklist, num_partitions, &adaptive_2d_tiles, fixed_nnzs, run_mode );
     } else if (kernel == "sddmm") {
-        data_movement_experiment_sddmm<TYPE, ITYPE>( mtx_file, f, Ti, Tj, Tk, n, num_threads, chunk_size, layers, num_panels, num_panels_per_thread, work_list, processed_worklist, num_partitions, &adaptive_2d_tiles, fixed_nnzs );
+        data_movement_experiment_sddmm<TYPE, ITYPE>( mtx_file, f, Ti, Tj, Tk, n, num_threads, chunk_size, layers, num_panels, num_panels_per_thread, work_list, processed_worklist, num_partitions, &adaptive_2d_tiles, fixed_nnzs, run_mode );
     } else {
         // do nothing -- maybe we make this a switch case with nop as an option
     }

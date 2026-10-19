@@ -30,13 +30,13 @@ int compare2(const void *a, const void *b)
 	return (int) ((struct v_struct *)a)->row - ((struct v_struct *)b)->row;
 }
 
-void init_cache_flush(ITYPE size)
+void init_cache_flush(size_t size)
 {
     // ITYPE num_entries = size / (sizeof(TYPE));
 
     if (!cache_flush_init) {
 
-        print_status("Allocating cache flush of size: %ld MB\n", (size * sizeof(TYPE)) / (1024 * 1024) );
+        print_status("Allocating cache flush of size: %zu MB\n", (size * sizeof(TYPE)) / (1024 * 1024) );
 
         cache_flush_size = size;
 
@@ -74,7 +74,7 @@ void cache_flush(ITYPE num_threads)
     #pragma omp parallel num_threads(num_threads)
     {
         #pragma omp for schedule(static) reduction(+ : total_sum)
-        for(int i=0; i<cache_flush_size; i++)
+        for(size_t i=0; i<cache_flush_size; i++)
         {
             // partial_sums[my_tid] += A[i] + B[i];
             total_sum += A[i] + B[i];

@@ -321,7 +321,7 @@ void set_zero(T *arr, ITYPE size)
 
 // For flushing the caches with an array of 'size' bytes
 void cache_flush(ITYPE num_threads = 1);
-void init_cache_flush(ITYPE size = DEFAULT_CACHE_FLUSH_SIZE);
+void init_cache_flush(size_t size = DEFAULT_CACHE_FLUSH_SIZE);
 void free_cache_flush();
 
 // For tracing via a pintool

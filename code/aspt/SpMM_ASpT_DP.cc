@@ -963,7 +963,7 @@ FTYPE *B = nullptr;
 size_t cache_flush_size = 0;
 bool cache_flush_init = false;
 
-void init_cache_flush(ITYPE size)
+void init_cache_flush(size_t size)
 {
     if (!cache_flush_init) {
 

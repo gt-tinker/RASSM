@@ -513,23 +513,37 @@ void data_movement_experiment( std::string mtx_filename, ITYPE feature, ITYPE Ti
 
 #endif // TRACK_PARALLEL_STATS
 
-#define SDDMM_CORRECTNESS_CHECK(f,S)                                                                      \
+// SDDMM check against sddmm_simple. CSR and ATM write the output in CSR
+// non-zero order and are compared element by element; CSF writes it in its
+// own value order and DCSC in column-major order, so those are compared as
+// sorted lists (are_equal_multiset). Each element's rounding bound comes from
+// the reference's magnitudes over K + 1 rounding steps.
+#define SDDMM_CORRECTNESS_CHECK_WITH(f, S, cmp)                                                         \
                                 {                                                                       \
                                     T *O_correct = generate_zeroes<T, ITYPE>( countO );                 \
                                     T *O_check = generate_zeroes<T, ITYPE>( countO );                   \
+                                    std::vector<double> absacc( countO, 0.0 );                          \
                                                                                                         \
-                                    sddmm_simple( *S_csr, &B[0][0], &C[0][0], O_correct, feature );     \
+                                    sddmm_simple( *S_csr, &B[0][0], &C[0][0], O_correct, feature, absacc.data() ); \
                                     f( *S, &B[0][0], &C[0][0], O_check, feature, Ti, Tk, chunk_size );  \
                                                                                                         \
-                                    auto correct = are_equal( O_correct, O_check, countO );             \
-                                    std::cout << "Correctness check passed? " << (correct==0) << std::endl;  \
+                                    auto correct = (cmp);                                               \
+                                    std::cout << "Is correct? " << (correct==0) << std::endl;           \
                                     std::free(O_correct);                                               \
                                     std::free(O_check);                                                 \
                                 }
 
+#ifdef RUN_CORRECTNESS_CHECK
+#define RUN_SDDMM_CHECK(f, S)           SDDMM_CORRECTNESS_CHECK_WITH(f, S, are_equal( O_correct, O_check, (ITYPE) nnzs, absacc.data(), feature + 1.0 ))
+#define RUN_SDDMM_CHECK_UNORDERED(f, S) SDDMM_CORRECTNESS_CHECK_WITH(f, S, are_equal_multiset( O_correct, O_check, (ITYPE) nnzs, absacc.data(), feature + 1.0 ))
+#else
+#define RUN_SDDMM_CHECK(f, S)
+#define RUN_SDDMM_CHECK_UNORDERED(f, S)
+#endif
+
 
 template <typename T, typename ITYPE>
-void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, ITYPE Ti, ITYPE Tj, ITYPE Tk, ITYPE n, ITYPE num_threads = 1, ITYPE chunk_size = 1, ITYPE layers = 1, ITYPE num_panels = 0, ITYPE *num_panels_per_thread = nullptr, struct workitem *work_list = nullptr, ITYPE *panel_worklist = nullptr, ITYPE num_partitions = 2, std::vector<struct panel_t> *adaptive_panels = nullptr, ITYPE fixed_nnzs = 0 )
+void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, ITYPE Ti, ITYPE Tj, ITYPE Tk, ITYPE n, ITYPE num_threads = 1, ITYPE chunk_size = 1, ITYPE layers = 1, ITYPE num_panels = 0, ITYPE *num_panels_per_thread = nullptr, struct workitem *work_list = nullptr, ITYPE *panel_worklist = nullptr, ITYPE num_partitions = 2, std::vector<struct panel_t> *adaptive_panels = nullptr, ITYPE fixed_nnzs = 0, runtype run_mode = runtype::RASSM )
 {
     // create sparse array
     ITYPE nrows, ncols, nnzs;
@@ -566,20 +580,14 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
     }
     std::cout << "Chunk Size: " << chunk_size << std::endl;
 
-    #if defined(RUN_DCSC_JSTREAM_EXPR) || defined(RUN_DCSC_WORKLIST) || defined(RUN_DCSC_JSTREAM_COMPILER_EXPR)
+    if (run_mode == runtype::JSTREAM) {
         S_dcsc = new DCSC<T, ITYPE>( nrows, ncols, nnzs, locs, vals, Ti );
-    #endif
+        print_status("Matrix structure verified?: %d\n", verify_matrices( *S_csr, *S_dcsc ));
+    } else if (run_mode == runtype::CSR_32) {
 
-    #if defined(RUN_CSR_ATM_KSTREAM)
-        // S_atm = new ATM<T, ITYPE>( nrows, ncols, nnzs, locs, vals, adaptive_panels->size(), *adaptive_panels );
-        S_atm = new ATM<T, ITYPE>( nrows, ncols, nnzs, locs, vals, *adaptive_panels );
-        bool atm_correct = verify_matrix_structure( *S_csr, *S_atm );
-        std::cout << "ATM Matrix correct? " << atm_correct << std::endl;
-    #endif
-
-    #if defined(RUN_CSF_EXPR)
+    } else if (run_mode == runtype::CSF_US || run_mode == runtype::CSF_UO) {
         // First generate the tiled CSF coordinate ordering, then call the constructor
-        ITYPE *C1, *C2, *C3, *C4;
+        ITYPE *C1 = nullptr, *C2 = nullptr, *C3 = nullptr, *C4 = nullptr;
         ITYPE num_csf_fibers = 0;
 
         if ( (*adaptive_panels).size() > 0 ) {
@@ -594,135 +602,28 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
                 num_csf_fibers = generate_coo_representation(Ti, Tj, nnzs, locs, vals, &C1, &C2, &C3, &C4);
             }
         }
-
-        std::cout << "Unique Tile Rows: " << num_csf_fibers << std::endl;
+        std::cout << "Unique Fibers: " << num_csf_fibers << std::endl;
 
         S_csf = new CSF<T, ITYPE>( nrows, ncols, nnzs, num_csf_fibers, C1, C2, C3, C4, vals );
 
-        // verify the constructed matrix via a function call
         bool csf_correct = verify_matrix_structure( *S_csr, *S_csf );
         std::cout << "CSF Matrix correct? " << csf_correct << std::endl;
-    #endif
 
-    #if defined(RUN_CSR_KSTREAM_EXPR)
-        S_stm = new STM<T, ITYPE>( nrows, ncols, nnzs, locs, vals, Ti, Tj );
-    #endif
+        if (C1) { std::free(C1); }
+        if (C2) { std::free(C2); }
+        if (C3) { std::free(C3); }
+        if (C4) { std::free(C4); }
 
-    #if defined(RUN_SPLIT_JSTREAM_EXPR)
-        S_split = new SPLIT_CSR<T, ITYPE>( nrows, ncols, nnzs, locs, vals, num_partitions );
-    #endif
-
-    #if defined(RUN_DCSC_JSTREAM_EXPR) && defined(RUN_CSR_KSTREAM_EXPR)
-        std::cout << "Matrices are correct?: " << verify_matrices(S_csr, S_dcsc, S_stm) << std::endl;
-    #endif
-
-    #if defined(RUN_HYB_EXPR) || defined(RUN_DYN_HYB_EXPR) || defined(RUN_DYN_HYB_DM_EXPR)
-        DCSH<T, ITYPE> *S_dcsh = nullptr;
-        // DCSH<T, ITYPE> **O_dcsh = nullptr;
-        DCSH<T, ITYPE> *O_dcsh[layers];
-
-        S_dcsh = new DCSH<T, ITYPE>( nrows, ncols, nnzs, locs, vals, num_panels, work_list );
-
-        // O_dcsh = new DCSH<T, ITYPE>*[ layers ];
-        for ( ITYPE i = 0; i < layers; i++ ) {
-            O_dcsh[i] = new DCSH<T, ITYPE>( *S_dcsh );
-        }
-        // O_dcsh = new DCSH<T, ITYPE>( *S_dcsh );
-
-        //  new DCSH<T, ITYPE>(nrows, ncols, nnz, locs, vals, num_panels, panel_type, panel_offset);
-        ITYPE max_panels_per_thread = 0;
-        for (ITYPE i = 0; i < num_threads; i++) {
-            if (num_panels_per_thread[i] > max_panels_per_thread) {
-                max_panels_per_thread = num_panels_per_thread[i];
-            }
-        }
-
-        ITYPE temp_panel_Tk[num_panels];
-
-        std::pair<ITYPE, ITYPE> *pairs_worklist = (std::pair<ITYPE, ITYPE> *) alloc_aligned(sizeof(std::pair<ITYPE, ITYPE>) * max_panels_per_thread * num_threads );
-        for (ITYPE tid = 0; tid < num_threads; tid++) {
-            for (ITYPE p = 0; p < num_panels_per_thread[tid]; p++) {
-                ITYPE panel_id = panel_worklist[ p * num_threads + tid ];
-                pairs_worklist[ p * num_threads + tid ] = { panel_id, work_list[panel_id].Tk };
-                temp_panel_Tk[ panel_id ] = work_list[panel_id].Tk;
-            }
-        }
-
-        S_dcsh->set_per_panel_Tk( temp_panel_Tk );
-
-        std::cout << "DCSH Matrix correct? : " << verify_dcsh_matrix<T, ITYPE>( S_csr, S_dcsh ) << std::endl;
-    #endif
-
-    #ifdef TRACK_PARALLEL_STATS
-        perf::init_papi(); // Initialize PAPI
-        ITYPE temp;
-        #ifndef TRACK_CACHE_ONLY
-            perf *dram_perf;
-            perf *reg_perf;
-            perf *cache_perf;
-            perf *stall_perf;
-            perf *tlb_perf;
-            perf *cache_stall_perf;
-            perf *l3_cache_perf;
-
-            perf *dram_precharge_rd_perf;
-            perf *dram_precharge_wr_perf;
-            perf *dram_activate_rd_perf;
-            perf *dram_activate_wr_perf;
-
-            stats_t<long long, ITYPE> **dram_counters;
-            stats_t<long long, ITYPE> **reg_counters;
-            stats_t<long long, ITYPE> **cache_counters;
-            stats_t<long long, ITYPE> **stall_counters;
-            stats_t<long long, ITYPE> **tlb_counters;
-            stats_t<long long, ITYPE> **cache_stall_counters;
-            stats_t<long long, ITYPE> **l3_cache_counters;
-
-            stats_t<long long, ITYPE> **dram_precharge_rd_counters;
-            stats_t<long long, ITYPE> **dram_precharge_wr_counters;
-
-            stats_t<long long, ITYPE> **dram_activate_rd_counters;
-            stats_t<long long, ITYPE> **dram_activate_wr_counters;
-
-            #if defined(REG_STATS)
-                setup_perf_counters_helper<T, ITYPE>(perf_event_set::REG_EVENTS, num_threads, &reg_perf, &reg_counters, &temp);
-                RUN_PERF_RESET(reg_counters, perf::NUM_EVENTS_PER_SET);
-            #elif defined(CACHE_STATS)
-                setup_perf_counters_helper<T, ITYPE>(perf_event_set::CACHE_EVENTS, num_threads, &cache_perf, &cache_counters, &temp);
-                // setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::NAMED_CACHE_EVENTS, num_threads, &cache_perf, &cache_counters, &temp);
-                RUN_PERF_RESET(cache_counters, perf::NUM_EVENTS_PER_SET);
-            #elif defined(STALL_STATS)
-                // setup_perf_counters_helper<T, ITYPE>(perf_event_set::STALL_EVENTS, num_threads, &stall_perf, &stall_counters, &temp);
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::NAMED_STALL_EVENTS, num_threads, &stall_perf, &stall_counters, &temp);
-                RUN_PERF_RESET(stall_counters, NUM_NAMED_STALL_EVENTS);
-            #elif defined(DRAM_STATS)
-                setup_dram_counters_helper<T, ITYPE>(num_threads, &dram_perf, &dram_counters, &temp);
-                RUN_DRAM_RESET(dram_counters);
-            #elif defined(CACHE_STALL_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::CACHE_STALL_EVENTS, num_threads, &cache_stall_perf, &cache_stall_counters, &temp);
-                RUN_PERF_RESET(cache_stall_counters, NUM_CACHE_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::L3_CACHE_EVENTS, num_threads, &l3_cache_perf, &l3_cache_counters, &temp);
-            #elif defined(TLB_STATS)
-                setup_perf_counters_helper<T, ITYPE>(perf_event_set::TLB_EVENTS, num_threads, &tlb_perf, &tlb_counters, &temp);
-                RUN_PERF_RESET(tlb_counters, perf::NUM_EVENTS_PER_SET);
-            #elif defined(DRAM_PRECHARGE_RD_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::DRAM_PRECHARGE_RD_EVENTS, num_threads, &dram_precharge_rd_perf, &dram_precharge_rd_counters, &temp);
-                RUN_DRAM_RESET(dram_precharge_rd_counters);
-            #elif defined(DRAM_PRECHARGE_WR_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::DRAM_PRECHARGE_WR_EVENTS, num_threads, &dram_precharge_wr_perf, &dram_precharge_wr_counters, &temp);
-                RUN_DRAM_RESET(dram_precharge_wr_counters);
-            #elif defined(DRAM_ACTIVATE_RD_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::DRAM_ACTIVATE_RD_EVENTS, num_threads, &dram_activate_rd_perf, &dram_activate_rd_counters, &temp);
-                RUN_DRAM_RESET(dram_activate_rd_counters);
-            #elif defined(DRAM_ACTIVATE_WR_STATS)
-                setup_native_perf_counters_helper<T, ITYPE>(perf_event_set::DRAM_ACTIVATE_WR_EVENTS, num_threads, &dram_activate_wr_perf, &dram_activate_wr_counters, &temp);
-                RUN_DRAM_RESET(dram_activate_wr_counters);
-            #endif
-
-        #endif // TRACK_CACHE_ONLY
-    #endif
-
+    } else if (run_mode == runtype::RASSM) {
+        S_atm = new ATM<T, ITYPE>( nrows, ncols, nnzs, locs, vals, *adaptive_panels );
+        bool atm_correct = verify_matrix_structure( *S_csr, *S_atm );
+        std::cout << "ATM Matrix correct? " << atm_correct << std::endl;
+    } else if (run_mode == runtype::INTEL_MKL) {
+        // MKL has no SDDMM routine; the paper compares MKL for SpMM only.
+        print_error_exit("[Experiment]: INTEL_MKL does not provide an SDDMM kernel\n");
+    } else {
+        print_error_exit("[Experiment]: Unknown run-mode\n");
+    }
 
     // input dense arrays
     size_t sizeB = (size_t) ncols * (size_t) (feature + PADDING_B) * sizeof(T);
@@ -755,152 +656,48 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
         }
     #endif
 
-    //
-    #ifdef RUN_SIMPLE_CSR
-        PRINT_TYPE("SIMPLE_CSR");
-        #ifdef RUN_CORRECTNESS_CHECK
-            SDDMM_CORRECTNESS_CHECK(sddmm_parallel, S_csr);
-        #endif
-        RUN_SDDMM_KERNEL_WARMUP(sddmm_parallel, S_csr, O);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_parallel, S_csr, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_parallel, S_csr, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_parallel, S_csr, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_parallel, S_csr, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_parallel, S_csr, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
+    if (run_mode == runtype::CSR_32) {
+        PRINT_TYPE("SDDMM_CSR_ROW_PANEL_COMPILER");
 
-    #ifdef RUN_ROW_PANEL_COMPILER
-        PRINT_TYPE("CSR COMPILER");
-        #ifdef RUN_CORRECTNESS_CHECK
-            SDDMM_CORRECTNESS_CHECK(sddmm_csr_row_panel_compiler_vectorized, S_csr);
-        #endif
+        RUN_SDDMM_CHECK(sddmm_csr_row_panel_compiler_vectorized, S_csr);
+
         RUN_SDDMM_KERNEL_WARMUP(sddmm_csr_row_panel_compiler_vectorized, S_csr, O);
+
         MEM_RESET(O, countO, layers);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
 
+        RUN_SDDMM_KERNEL(sddmm_csr_row_panel_compiler_vectorized, S_csr, O);
+    } else if (run_mode == runtype::JSTREAM) {
+        PRINT_TYPE("SDDMM_DCSC_JSTREAM");
 
-
-    #ifdef RUN_CSR_JSTREAM_EXPR
-        RUN_SDDMM_KERNEL_WARMUP(sddmm_rstream, S_csr, O);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_rstream, S_csr, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_rstream, S_csr, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_rstream, S_csr, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_rstream, S_csr, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_rstream, S_csr, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
-
-    #ifdef RUN_CSR_ATM_KSTREAM
-        #ifdef RUN_CORRECTNESS_CHECK
-            SDDMM_CORRECTNESS_CHECK(sddmm_kstream, S_atm);
-        #endif
-
-        RUN_SDDMM_KERNEL_WARMUP(sddmm_kstream, S_atm, O);
-        MEM_RESET(O, countO, layers);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
-
-
-    #ifdef RUN_CSF_EXPR
-        #ifdef RUN_CORRECTNESS_CHECK
-            SDDMM_CORRECTNESS_CHECK(sddmm_csf, S_csf);
-        #endif
-        RUN_SDDMM_KERNEL_WARMUP(sddmm_csf, S_csf, O);
-        MEM_RESET(O, countO, layers);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O);
-        #endif // TRACK_PARALLEL_STATS
-
-    #endif // RUN_CSF_EXPR
-
-
-    #ifdef RUN_DCSC_JSTREAM_EXPR
-        #ifdef RUN_CORRECTNESS_CHECK
-            SDDMM_CORRECTNESS_CHECK(sddmm_jstream, S_dcsc);
-        #endif
+        RUN_SDDMM_CHECK_UNORDERED(sddmm_jstream, S_dcsc);
 
         RUN_SDDMM_KERNEL_WARMUP(sddmm_jstream, S_dcsc, O);
-        MEM_RESET(O, countO, layers);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #elif defined(REG_STATS)
-                RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O, reg_perf, reg_counters, perf_event_set::REG_EVENTS);
-                // RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
 
-    #ifdef RUN_DYN_HYB_EXPR
-        RUN_SDDMM_KERNEL_WARMUP(sddmm_hybrid, S_dcsh, O);
-        #ifdef TRACK_PARALLEL_STATS
-            #if defined(CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_hybrid, S_dcsh, O, cache_perf, cache_counters, perf_event_set::CACHE_EVENTS);
-            #elif defined(STALL_STATS)
-                RUN_SDDMM_KERNEL(sddmm_hybrid, S_dcsh, O, stall_perf, stall_counters, perf_event_set::NAMED_STALL_EVENTS);
-            #elif defined(L3_CACHE_STATS)
-                RUN_SDDMM_KERNEL(sddmm_hybrid, S_dcsh, O, l3_cache_perf, l3_cache_counters, perf_event_set::L3_CACHE_EVENTS);
-            #endif
-        #else
-            RUN_SDDMM_KERNEL(sddmm_hybrid, S_dcsh, O);
-        #endif // TRACK_PARALLEL_STATS
-    #endif
+        MEM_RESET(O, countO, layers);
+
+        RUN_SDDMM_KERNEL(sddmm_jstream, S_dcsc, O);
+    } else if (run_mode == runtype::CSF_US || run_mode == runtype::CSF_UO) {
+        PRINT_TYPE("SDDMM_CSF");
+
+        RUN_SDDMM_CHECK_UNORDERED(sddmm_csf, S_csf);
+
+        RUN_SDDMM_KERNEL_WARMUP(sddmm_csf, S_csf, O);
+
+        MEM_RESET(O, countO, layers);
+
+        RUN_SDDMM_KERNEL(sddmm_csf, S_csf, O);
+    } else if (run_mode == runtype::RASSM) {
+        PRINT_TYPE("SDDMM_CSR_ATM_KSTREAM");
+        Tj = Tk;
+
+        RUN_SDDMM_CHECK(sddmm_kstream, S_atm);
+
+        RUN_SDDMM_KERNEL_WARMUP(sddmm_kstream, S_atm, O);
+
+        MEM_RESET(O, countO, layers);
+
+        RUN_SDDMM_KERNEL(sddmm_kstream, S_atm, O);
+    }
 
     #ifdef LARGE_ARRAY
         release_memory(B);
@@ -919,6 +716,9 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
         if (vals) { delete[] vals; }
     }
     if (S_csr) { delete S_csr; }
+    if (S_dcsc) { delete S_dcsc; }
+    if (S_csf) { delete S_csf; }
+    if (S_atm) { delete S_atm; }
 
 }
 
