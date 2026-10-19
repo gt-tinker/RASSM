@@ -1,4 +1,6 @@
 #!/bin/bash
+# Collect median time and GFLOPS from the run-*.sh logs ($RASSM_HOME/logs/K256)
+# into one CSV per scheme in $RASSM_HOME/output.
 
 # check if RASSM_HOME is set
 if [ -z "$RASSM_HOME" ]; then
@@ -6,16 +8,17 @@ if [ -z "$RASSM_HOME" ]; then
     exit 1
 fi
 
-# check if the RASSM_HOME directory exists
+# check that the run-*.sh logs exist
 if [ ! -d "$RASSM_HOME/logs" ]; then
     echo "RASSM_HOME/logs does not exist. Please run the evaluation before using this script"
     exit 1
 fi
 indir="$RASSM_HOME/logs"
 outdir="$RASSM_HOME/output"
-mkdir -p $outdir
+mkdir -p "$outdir"
 
 testdir="$indir/K256/rassm-*/thread_*/"
+# shellcheck disable=SC2086,SC2116  # unquoted on purpose: expands the glob in $testdir
 testdir=$(echo $testdir)
 
 # check if the expanded test directory name exists
@@ -24,14 +27,14 @@ if [ ! -d "$testdir" ]; then
     exit 1
 fi
 
-# extract the number of threads from the test directory name
-threads=$(echo $testdir | cut -d'/' -f9 | cut -d'_' -f2 | sort -u)
+# Thread count and K from the test directory name, .../K<K>/rassm-*/thread_<threads>/
+# (the last path components, so RASSM_HOME can be at any depth)
+threads=$(basename "$testdir" | cut -d'_' -f2)
 
-# extract the K value from the test directory name
-kvalue=$(echo $testdir | cut -d'/' -f7 | cut -d'K' -f2 | sort -u)
+kvalue=$(basename "$(dirname "$(dirname "$testdir")")" | cut -d'K' -f2)
 
-# create a list of files to process by reading the directory names for all the directories in RASSM_HOME/logs/K256/rassm-ti-0-to-0/thread_32
-files=$(ls $testdir)
+# Matrix names: the per-matrix directories of the RASSM run.
+files=$(ls "$testdir")
 
 # print the extraction configuration
 echo "Extraction configuration"
@@ -39,45 +42,45 @@ echo "Threads: $threads"
 echo "Feature value: $kvalue"
 echo "Output directory: $outdir"
 
-kernel="spmm"
-
 for s in K${kvalue}; do
-    algo=$(ls $indir/$s)
+    algo=$(ls "$indir/$s")
 
-    for alg in ${algo[@]}; do
+    # shellcheck disable=SC2086  # ls output split into directory names on purpose
+    for alg in $algo; do
 
         for t in $threads; do
             thread="thread_$t"
 
             echo -e "Processing: \t$alg -- threads: $thread"
 
-            # check if both cache and l3.cache exists for the alg using and operator
+            # report if both <alg>.cache and <alg>.l3.cache log directories exist
             if [[ -d $indir/$s/$alg.cache ]] && [[ -d $indir/$s/$alg.l3.cache ]]; then
                 echo "Found cache and l3.cache for $alg"
             fi
 
             outname="${outdir}/${alg}_${t}core_${s}.csv"
 
-            echo "mtx,runtime,gflops" > $outname
+            echo "mtx,runtime,gflops" > "$outname"
 
-            for d in ${files[@]}; do
-                temp=$(ls $indir/$s/$alg/$thread/$d/*.out)
+            # shellcheck disable=SC2086  # ls output split into matrix names on purpose
+            for d in $files; do
+                temp=$(ls "$indir/$s/$alg/$thread/$d"/*.out)
                 runfile=${temp[0]}
 
                 if [ "$(uname)" == "Darwin" ] && [[ $(stat -f '%z' "$runfile") -lt 10 ]]; then
                     echo -e "\t\t\tERROR, ${d} did not run for ${alg} ${t}core ${s}"
-                    echo "${d},0,0" >> $outname
+                    echo "${d},0,0" >> "$outname"
                     continue
                 elif [ "$(uname)" == "Linux" ] && [[ $(stat -c%s "$runfile") -lt 10 ]]; then
                     echo -e "\t\t\tERROR, ${d} did not run for ${alg} ${t}core ${s}"
-                    echo "${d},0,0" >> $outname
+                    echo "${d},0,0" >> "$outname"
                     continue
                 fi
 
-                medtime=$(sed '2q;d' ${runfile} | cut -d':' -f2 | tr -d '[:blank:] ')
-                gflop=$( grep "GFLOPS" ${runfile} | cut -d':' -f2 | tr -d '[:blank:]')
+                medtime=$(sed '2q;d' "${runfile}" | cut -d':' -f2 | tr -d '[:blank:] ')
+                gflop=$( grep "GFLOPS" "${runfile}" | cut -d':' -f2 | tr -d '[:blank:]')
 
-                echo "${d},${medtime},${gflop}" >> $outname
+                echo "${d},${medtime},${gflop}" >> "$outname"
             done
 
         done
