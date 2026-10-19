@@ -32,7 +32,7 @@ class BitSet {
 
     public:
         BitSet(ITYPE num_entries);
-        BitSet() { }
+        BitSet() : num_entries(0), data_store_size(0) { }
         ~BitSet() {
             // if (bitset != nullptr) { delete[] bitset;
             //     bitset = nullptr;
@@ -94,6 +94,9 @@ inline void BitSet<ITYPE>::init(ITYPE num_entries)
 {
     this->num_entries = num_entries;
     this->data_store_size = CEIL( num_entries, (sizeof(size_t) * BITS_IN_BYTE) );
+    if ( this->data_store_size > MAX_SIZE ) {
+        print_error_exit("[BitSet] %d entries need %d words, the store holds %d\n", (int) num_entries, (int) this->data_store_size, MAX_SIZE);
+    }
     std::memset( this->bitset, 0, data_store_size * sizeof(size_t) );
     // Allocate memory only if necessary -- otherwise just reset to zero
 
@@ -110,6 +113,9 @@ inline void BitSet<ITYPE>::init(ITYPE num_entries)
 template <typename ITYPE>
 inline void BitSet<ITYPE>::init(ITYPE num_entries, ITYPE data_store_size)
 {
+    if ( data_store_size > MAX_SIZE ) {
+        print_error_exit("[BitSet] %d entries need %d words, the store holds %d\n", (int) num_entries, (int) data_store_size, MAX_SIZE);
+    }
     this->num_entries = num_entries;
     this->data_store_size = data_store_size;
     std::memset( this->bitset, 0, data_store_size * sizeof(size_t) );

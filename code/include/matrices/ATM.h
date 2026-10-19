@@ -2,6 +2,7 @@
 #define MATRICES_ATM_H
 
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 #include <vector>
@@ -42,9 +43,9 @@ class ATM {
 
 
         #if defined(RUN_ASPT_SPECIAL) || defined(ASPT_SPECIAL_SIMD_PARALLEL)
-            ITYPE *special_row_ndx;
-            ITYPE *special_ptr;
-            ITYPE *special_row_panel;
+            ITYPE *special_row_ndx = nullptr;
+            ITYPE *special_ptr = nullptr;
+            ITYPE *special_row_panel = nullptr;
         #endif
 
 
@@ -65,6 +66,11 @@ ATM<T, ITYPE>::~ATM()
     if ( cols ) { std::free(cols); }
     if ( vals ) { std::free(vals); }
     if ( tile_row_ptr ) { std::free(tile_row_ptr); }
+    #if defined(RUN_ASPT_SPECIAL) || defined(ASPT_SPECIAL_SIMD_PARALLEL)
+        if ( special_row_ndx ) { std::free(special_row_ndx); }
+        if ( special_ptr ) { std::free(special_ptr); }
+        if ( special_row_panel ) { std::free(special_row_panel); }
+    #endif
 }
 
 template<typename T, typename ITYPE>
@@ -228,7 +234,7 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
         panel_offset[i] += panel_offset[i - 1];
     }
 
-    tile_row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (tile_ptr_array_size) );
+    tile_row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (tile_ptr_array_size + 1) );
 
     #pragma omp parallel for num_threads(8)
     for ( ITYPE i = 0; i < ( tile_ptr_array_size + 1); i++ ) {
@@ -544,9 +550,17 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
         panel_offset[i] = 0;
     }
 
-    ITYPE tile_ptr_array_size = 0;
+    // The (row x tile) grid is summed in 64 bits: in ITYPE it wrapped past
+    // 2^31 slots. The kernels index it with ITYPE, so stop if it is larger.
+    size_t tile_ptr_grid_size = 0;
     for (ITYPE i = 0; i < num_panels; i++ ) {
-        tile_ptr_array_size += panels[i].Ti * panels[i].tiles.size();
+        tile_ptr_grid_size += (size_t) panels[i].Ti * (size_t) panels[i].tiles.size();
+    }
+    if ( tile_ptr_grid_size >= (size_t) std::numeric_limits<ITYPE>::max() ) {
+        print_error_exit("[ATM]: the tile pointer grid needs %zu entries, more than the index type can address\n", tile_ptr_grid_size);
+    }
+    ITYPE tile_ptr_array_size = (ITYPE) tile_ptr_grid_size;
+    for (ITYPE i = 0; i < num_panels; i++ ) {
         panel_Ti[i] = panels[i].Ti;
         panel_start[i] = panels[i].start_row;
         panel_ptr[i + 1] = panels[i].tiles.size();

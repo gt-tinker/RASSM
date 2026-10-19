@@ -46,7 +46,7 @@ public:
     CSR<T, ITYPE> *_spm;
     CSC<T, ITYPE> *_csc;
 
-    const std::string &mtx_name;
+    const std::string mtx_name;
 
     ITYPE Ti;   // Height of sparse tile
     ITYPE Tj;   // Width of sparse tile
@@ -56,18 +56,18 @@ public:
     ITYPE nrows, ncols; // Number of rows and cols in the residue
     ITYPE resolution;   // Number of entries per bit in the residue bitsets
 
-    CSR<ITYPE, ITYPE> *res_raw_sparse;
-    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_cols_csr;
-    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_rows_csr;
-    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_reused_cols_csr;
-    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_reused_rows_csr;
+    CSR<ITYPE, ITYPE> *res_raw_sparse = nullptr;
+    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_cols_csr = nullptr;
+    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_rows_csr = nullptr;
+    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_reused_cols_csr = nullptr;
+    CSR<BitSet<ITYPE>, ITYPE> *bitset_active_reused_rows_csr = nullptr;
 
     // range pair value is { start, end } - for that particular active column
     CSR<RangeInfo<ITYPE>, ITYPE> *active_cols_range = nullptr;
     CSR<RangeInfo<ITYPE>, ITYPE> *active_rows_range = nullptr;
 
     // Functions and constructors
-    Residue(CSR<T, ITYPE> *spm, CSC<T, ITYPE> *csc, int64_t Ti = 64, int64_t Tj = 64, const std::string &mtx_name = 0, ITYPE resolution = 1, bool range_augmentation = false);
+    Residue(CSR<T, ITYPE> *spm, CSC<T, ITYPE> *csc, int64_t Ti = 64, int64_t Tj = 64, const std::string &mtx_name = "", ITYPE resolution = 1, bool range_augmentation = false);
     ~Residue();
 
     // 2D adaptive tiling methods
@@ -100,7 +100,7 @@ Residue<T, ITYPE>::~Residue() {
 // Constructor for the residue matrix
 template<typename T, typename ITYPE>
 Residue<T, ITYPE>::Residue(CSR<T, ITYPE> *spm, CSC<T, ITYPE> *csc, int64_t Ti, int64_t Tj, const std::string &mtx_name,
-                                ITYPE resolution, bool augment_temporal) : Ti(Ti), Tj(Tj), Tk(Tk), mtx_name(mtx_name), resolution(resolution) {
+                                ITYPE resolution, bool augment_temporal) : mtx_name(mtx_name), Ti(Ti), Tj(Tj), Tk(0), resolution(resolution) {
 
     if (Ti < 0 || Tj < 0) { return; }
     _spm = spm;
@@ -741,7 +741,7 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
     std::vector<struct panel_t> worklist;
     std::unordered_map<ITYPE, ITYPE> panel_height_hist;
 
-    ITYPE max_output_cache_volume = (cache_size * cache_split) / CACHE_NUM_WAYS;
+    size_t max_output_cache_volume = ((size_t) cache_size * (size_t) cache_split) / (size_t) CACHE_NUM_WAYS;
 
     ITYPE max_nnzs_per_panel = CEIL( this->_spm->nnzs, 64 );
     // ITYPE max_panel_height = CEIL( this->nrows, 64 );
@@ -756,11 +756,15 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
     print_status("Band detection threshold: %ld\n", band_detection_threshold);
     print_status("Band detection residue threshold: %ld\n", band_detection_residue_threshold);
 
-    print_status("Max output cache volume: %ld\n", max_output_cache_volume);
-    BitSet<ITYPE> *panel_nars = new BitSet<ITYPE>[this->nrows];
+    print_status("Max output cache volume: %zu\n", max_output_cache_volume);
+    // Indexed by the row's position in the panel. new_panel_height is
+    // computed before the end-of-matrix check in the growth loop, so the
+    // reset at the end of a panel touches up to nrows + 1 entries when one
+    // panel starts at residue row 0 (small matrices): two spare entries.
+    BitSet<ITYPE> *panel_nars = new BitSet<ITYPE>[this->nrows + 2];
     BitSet<ITYPE> *panel_nacs = new BitSet<ITYPE>[this->ncols];
     std::set<ITYPE> panel_active_cols_set;
-    for ( ITYPE rt = 0; rt < this->nrows; rt++ ) { panel_nars[rt].init(this->Ti); }
+    for ( ITYPE rt = 0; rt < this->nrows + 2; rt++ ) { panel_nars[rt].init(this->Ti); }
     for ( ITYPE rt = 0; rt < this->ncols; rt++ ) { panel_nacs[rt].init(this->Tj); }
 
     RangeInfo<ITYPE> panel_row_range;
@@ -804,11 +808,22 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
                 for ( ITYPE i = (curr_panel_end - band_detection_residue_threshold); i < curr_panel_end; i++ ) {
                     band_detection_residue_count[i - (curr_panel_end - band_detection_residue_threshold)] = this->bitset_active_rows_csr->row_ptr[i+1] - this->bitset_active_rows_csr->row_ptr[i];
 
-                    // get the min and max column value of the non-zero residue
-                    ITYPE active_residue_col_start = this->bitset_active_cols_csr->cols[ this->bitset_active_rows_csr->row_ptr[i] ];
-                    ITYPE active_residue_col_end = this->bitset_active_cols_csr->cols[ this->bitset_active_rows_csr->row_ptr[i+1] - 1 ];
+                    // get the min and max column value of the non-zero residue.
+                    // An empty residue row has no columns to read (its
+                    // neighbours' were read before); its width is 0. A window
+                    // mixing empty and non-empty rows has unequal counts and
+                    // a window of empty rows equal widths either way, so the
+                    // decision is unchanged.
+                    ITYPE res_ptr_start = this->bitset_active_rows_csr->row_ptr[i];
+                    ITYPE res_ptr_end = this->bitset_active_rows_csr->row_ptr[i+1];
+                    ITYPE residue_width = 0;
+                    if ( res_ptr_end > res_ptr_start ) {
+                        ITYPE active_residue_col_start = this->bitset_active_cols_csr->cols[ res_ptr_start ];
+                        ITYPE active_residue_col_end = this->bitset_active_cols_csr->cols[ res_ptr_end - 1 ];
+                        residue_width = active_residue_col_end - active_residue_col_start;
+                    }
 
-                    band_detection_residue_width[i - (curr_panel_end - band_detection_residue_threshold)] = (active_residue_col_end - active_residue_col_start);
+                    band_detection_residue_width[i - (curr_panel_end - band_detection_residue_threshold)] = residue_width;
                 }
 
                 bool band_detected = true;
@@ -844,40 +859,47 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
                     panel_row_range |= this->active_rows_range->vals[act_res_ptr];
                 }
 
+                // Counted with and without --oi-aware: the non-zero cap at the
+                // top of the growth loop reads it either way (it never fired
+                // with --oi-aware 0).
+                new_panel_nnzs += this->res_raw_sparse->vals[act_res_ptr];
+
                 if (oi_aware) {
                     ITYPE act_res_col = this->bitset_active_cols_csr->cols[act_res_ptr];
-                    new_panel_nnzs += this->res_raw_sparse->vals[act_res_ptr];
                     panel_nacs[ act_res_col ] |= this->bitset_active_cols_csr->vals[act_res_ptr];
                     panel_active_cols_set.insert(act_res_col);
                 }
             }
 
             // compute the output volume based on the temporal output flag
-            ITYPE panel_output_volume = feature * sizeof(T);
+            size_t panel_output_volume = (size_t) feature * sizeof(T);
             if (temporal_output) {
                 ITYPE panel_effective_active_rows_count = panel_row_range.count();
-                panel_output_volume *= panel_effective_active_rows_count;
+                panel_output_volume *= (size_t) panel_effective_active_rows_count;
             } else {
                 ITYPE panel_active_rows_count = 0;
                 for ( ITYPE i = 0; i < new_panel_height; i++ ) {
                     panel_active_rows_count += panel_nars[i].count();
                 }
-                panel_output_volume *= panel_active_rows_count;
+                panel_output_volume *= (size_t) panel_active_rows_count;
             }
 
-            ITYPE panel_input_volume = feature * sizeof(T);
+            size_t panel_input_volume = (size_t) feature * sizeof(T);
             if ( oi_aware ) {
                 if ( temporal_input ) {
                     ITYPE panel_effective_active_cols_count = panel_active_cols_set.size();
-                    panel_input_volume *= panel_effective_active_cols_count;
+                    panel_input_volume *= (size_t) panel_effective_active_cols_count;
                 } else {
                     ITYPE panel_active_cols_count = 0;
                     for ( auto &i : panel_active_cols_set) {
                         panel_active_cols_count += panel_nacs[i].count();
                     }
-                    panel_input_volume *= panel_active_cols_count;
+                    panel_input_volume *= (size_t) panel_active_cols_count;
                 }
-                new_panel_oi = ((double )(2 * new_panel_nnzs * feature)) / ((double) ((panel_input_volume + panel_output_volume)));
+                // In double: 2 * nnzs * feature overflowed int32 for panels
+                // above ~4M non-zeros at K = 256.
+                new_panel_oi = ( 2.0 * (double) new_panel_nnzs * (double) feature )
+                             / ( (double) panel_input_volume + (double) panel_output_volume );
             }
 
             if (oi_aware) {
@@ -928,6 +950,10 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
         // cleanup for the next iteration
         for ( ITYPE rt = 0; rt < (new_panel_height + 1); rt++ ) { panel_nars[rt].reset(); }
         for ( auto &rt : panel_active_cols_set ) { panel_nacs[rt].reset(); }
+        // The set holds the residue columns of this panel only. It was never
+        // cleared, so --temporal-input counted every column seen since the
+        // first panel as the panel's input.
+        panel_active_cols_set.clear();
         panel_row_range.reset();
     } // row panel builder loop
 
@@ -985,8 +1011,9 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
         ITYPE panel_row_end = CEIL(my_panel.end_row, this->Ti);
         // ITYPE num_residues_per_panel = CEIL((panel_row_end - panel_row_start), this->Ti);
         ITYPE num_residues_per_panel = CEIL(my_panel.Ti, this->Ti);
-        ITYPE panel_input_effective_volume = cache_size - ((ITYPE) my_panel.output_data_cached);
-        panel_input_effective_volume = MAX(panel_input_effective_volume, 0);
+        size_t panel_output_cached = my_panel.output_data_cached;
+        size_t panel_input_effective_volume = ( panel_output_cached < (size_t) cache_size )
+                                            ? ( (size_t) cache_size - panel_output_cached ) : 0;
 
         // start building 2D tiles
         auto &panel_tiles = worklist[panel].tiles;
@@ -1072,8 +1099,8 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
                         print_error_exit("Please fix this!!!\n");
                     }
                 }
-                new_tile.input_volume = feature * sizeof(T) * new_tile.nacs;
-                new_tile.output_volume = feature * sizeof(T) * new_tile.nars;
+                new_tile.input_volume = (size_t) feature * sizeof(T) * (size_t) new_tile.nacs;
+                new_tile.output_volume = (size_t) feature * sizeof(T) * (size_t) new_tile.nars;
 
                 if ( new_tile.nnzs > (new_tile.nars * new_tile.nacs) ) {
                     print_error_exit("New Tile Check failed -- Panel: %d -- Tile: %d -- Tile nnzs: %d -- NACS: %d, NARS: %d -- tile cannot have more non-zeros than dense\n", panel, panel_tiles.size(), new_tile.nnzs, new_tile.nacs, new_tile.nars);
@@ -1157,6 +1184,7 @@ std::vector<struct panel_t> Residue<T, ITYPE>::adaptive_2d_greedy_Ti_greedy_Tj_t
     delete[] tile_nacs_pool;
     delete[] tile_nars_pool;
     delete[] panel_nars;
+    delete[] panel_nacs;
     delete[] curr_tile_nars_pool;
     delete[] cached_res_ptr_pool;
     delete[] curr_cached_res_ptr_pool;

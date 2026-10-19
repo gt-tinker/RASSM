@@ -191,6 +191,16 @@ int main(int argc, char *argv[])
         std::cout << std::endl;
     }
 
+    // A residue bitset holds at most MAX_SIZE 64-bit words (BitSet.h), and the
+    // bit indexing assumes the resolution divides Ri and Rj.
+    const ITYPE max_residue_dim = (ITYPE) (BITS_IN_SIZE_T * MAX_SIZE);
+    if ( Ri < 1 || Rj < 1 || Ri > max_residue_dim || Rj > max_residue_dim ) {
+        print_error_exit("--Ri and --Rj must be between 1 and %d (got %d and %d)\n", (int) max_residue_dim, (int) Ri, (int) Rj);
+    }
+    if ( resolution < 1 || (Ri % resolution) != 0 || (Rj % resolution) != 0 ) {
+        print_error_exit("--resolution must be positive and divide --Ri and --Rj (got %d)\n", (int) resolution);
+    }
+
     std::cout << "Matrix: " << mtx_name << std::endl;
 
     omp_set_num_threads( (int) num_threads );

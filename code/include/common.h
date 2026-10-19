@@ -201,8 +201,10 @@ struct tile_t
     ITYPE nacs = 0;
     ITYPE nars = 0;
 
-    ITYPE input_volume;
-    ITYPE output_volume;
+    // Bytes of the dense input and output the tile touches. feature *
+    // sizeof(T) * nacs exceeds int32 above ~1M active columns at K = 256.
+    size_t input_volume = 0;
+    size_t output_volume = 0;
 };
 
 // template <typename ITYPE>
