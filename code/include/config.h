@@ -125,6 +125,10 @@ extern ITYPE CACHE_NUM_WAYS;
 
 // #define LARGE_ARRAY      // uncomment this to allocate a single large array of layers * matrix size
 
+// Pattern matrices get (rand() % SYNTHETIC_VALUE_RANGE) / SYNTHETIC_VALUE_RANGE
+// per stored entry (Reader.h), the same values the ASpT baseline draws.
+#define SYNTHETIC_VALUE_RANGE 1048576
+
 // Cycles-to-seconds divisor: the frequency of the counter readTSC() reads,
 // measured at startup (clock_frequency() in utils/util.h).
 #define CLOCK_FREQUENCY (clock_frequency())

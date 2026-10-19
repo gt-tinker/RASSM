@@ -5,6 +5,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <type_traits>
 
 #include <sys/time.h>
 #include <algorithm>
@@ -214,6 +218,27 @@ inline double clock_frequency()
 {
     static const double f = measure_counter_frequency();
     return f;
+}
+
+// True when x is neither NaN nor infinite. std::isfinite is folded to a
+// constant under -ffast-math / -Ofast (and the Intel compiler's default
+// floating-point model), so test the exponent bits, behind an empty asm so
+// the optimiser cannot fold that either.
+template <typename T>
+inline bool is_finite_value(T x)
+{
+    static_assert(std::is_floating_point<T>::value, "is_finite_value needs a floating-point type");
+    if constexpr (sizeof(T) == sizeof(uint64_t) && std::numeric_limits<T>::is_iec559) {
+        uint64_t u; std::memcpy(&u, &x, sizeof(u));
+        __asm__ ("" : "+r"(u));
+        return ((u >> 52) & 0x7ff) != 0x7ff;
+    } else if constexpr (sizeof(T) == sizeof(uint32_t) && std::numeric_limits<T>::is_iec559) {
+        uint32_t u; std::memcpy(&u, &x, sizeof(u));
+        __asm__ ("" : "+r"(u));
+        return ((u >> 23) & 0xff) != 0xff;
+    } else {
+        return std::isfinite(x);
+    }
 }
 
 inline bool comp_double(double A, double B, double eps = 0.005)

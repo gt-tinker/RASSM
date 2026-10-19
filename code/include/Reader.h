@@ -2,9 +2,19 @@
 #define READER_H
 
 #include <cassert>
+#include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
+#include <limits>
 #include <random>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include "matrices/ATM.h"
 #include "matrices/CSR.h"
@@ -18,163 +28,355 @@
 
 // #define DEBUG_MTX_READER
 
+// ---------------------------------------------------------------------------
+// Matrix Market reader
+//
+// Accepts "%%MatrixMarket matrix coordinate <field> <symmetry>" files
+// (banner keywords are case-insensitive), with
+//   field    in { real, integer, pattern, complex }
+//   symmetry in { general, symmetric, skew-symmetric, hermitian }
+// and fails loudly (FATAL on stderr, exit status EXIT_FAILURE) on anything it
+// cannot represent faithfully:
+//   - "array" (dense) format, unknown field / symmetry, a missing banner;
+//   - a size line that is not three positive integers fitting ITYPE;
+//   - an index outside [1, nrows] x [1, ncols] (0-based files included);
+//   - a value that is NaN or infinite, or overflows T (checked after the
+//     narrowing to T, so "1e300" in a float build is rejected too);
+//   - a data line with missing or extra tokens;
+//   - fewer stored entries than the header announces (truncated file) or more
+//     (extra lines; nothing is written past the arrays in either case);
+//   - a stored diagonal entry in a skew-symmetric file (its diagonal is zero
+//     by definition and is never stored).
+// Comment lines may be any length. CRLF line endings, blank lines and '%'
+// lines are accepted anywhere after the banner.
+//
+// Values:
+//   real / integer  the stored value, parsed as double and narrowed to T.
+//   complex         the real part (as the ASpT baseline does).
+//   pattern         synthetic: (rand() % SYNTHETIC_VALUE_RANGE) / range, one
+//                   rand() per stored line, the mirrored copy reusing it. The
+//                   ASpT baseline draws the same sequence, so both binaries
+//                   multiply by identical values.
+//
+// Symmetry: symmetric and Hermitian files store one triangle and are
+// mirrored (Hermitian mirrors the conjugate; only the real part is kept, so
+// the mirrored value is the same). Skew-symmetric files are mirrored with the
+// opposite sign, A(j,i) = -A(i,j). ASpT's reader mirrors them with the SAME
+// sign; no suite matrix is skew-symmetric.
+//
+// Duplicates: a coordinate stored twice is kept twice (CSR keeps both, so
+// SpMM sums them, as spmm_simple does). ASpT keeps one arbitrary copy; no
+// suite matrix has duplicates.
+//
+// Returned *nz is the number of entries after mirroring (off-diagonal
+// entries of a symmetric file count twice, diagonal entries once).
+// ---------------------------------------------------------------------------
+
+namespace mtx_reader {
+
+enum class Field { Real, Integer, Pattern, Complex };
+enum class Symmetry { General, Symmetric, SkewSymmetric, Hermitian };
+
+struct Header {
+    Field field = Field::Real;
+    Symmetry symmetry = Symmetry::General;
+    long long nrows = 0, ncols = 0, nnz = 0;   // nnz as stored in the file
+    long long line_no = 0;                     // lines consumed so far
+};
+
+[[noreturn]] inline void fatal(const char *file_name, long long line_no, const std::string &msg)
+{
+    std::cerr << "FATAL: matrix file " << file_name;
+    if ( line_no > 0 ) { std::cerr << ", line " << line_no; }
+    std::cerr << ": " << msg << std::endl;
+    std::exit(EXIT_FAILURE);
+}
+
+inline std::string to_lower(std::string s)
+{
+    for ( char &ch : s ) { ch = (char) std::tolower((unsigned char) ch); }
+    return s;
+}
+
+// Strip a trailing '\r' (CRLF files).
+inline void strip_cr(std::string &s)
+{
+    if ( !s.empty() && s.back() == '\r' ) { s.pop_back(); }
+}
+
+inline const char *skip_space(const char *p)
+{
+    while ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\v' || *p == '\f' ) { p++; }
+    return p;
+}
+
+// Blank, or a '%' comment line.
+inline bool is_skippable(const std::string &s)
+{
+    const char *p = skip_space(s.c_str());
+    return *p == '\0' || *p == '%';
+}
+
+// Parse one integer token at *p; the token must end at whitespace or the end
+// of the line ("1.0" or "12abc" is not an index).
+inline bool parse_int(const char *&p, long long &out)
+{
+    p = skip_space(p);
+    if ( *p == '\0' ) { return false; }
+    char *end = nullptr;
+    errno = 0;
+    long long v = std::strtoll(p, &end, 10);
+    if ( end == p || errno == ERANGE ) { return false; }
+    if ( *end != '\0' && !std::isspace((unsigned char) *end) ) { return false; }
+    out = v;
+    p = end;
+    return true;
+}
+
+// Parse one floating-point token at *p. Overflow ("1e400") parses to +-inf
+// and is rejected by the finiteness test afterwards, so ERANGE is ignored here.
+inline bool parse_real(const char *&p, double &out)
+{
+    p = skip_space(p);
+    if ( *p == '\0' ) { return false; }
+    char *end = nullptr;
+    double v = std::strtod(p, &end);
+    if ( end == p ) { return false; }
+    if ( *end != '\0' && !std::isspace((unsigned char) *end) ) { return false; }
+    out = v;
+    p = end;
+    return true;
+}
+
+// Read the banner, the comment block and the size line. Leaves `in`
+// positioned at the first data line.
+inline Header read_header(std::istream &in, const char *file_name)
+{
+    Header h;
+    std::string line;
+
+    if ( !std::getline(in, line) ) { fatal(file_name, 0, "empty file (no Matrix Market banner)"); }
+    h.line_no = 1;
+    strip_cr(line);
+
+    std::istringstream banner(line);
+    std::vector<std::string> tok;
+    for ( std::string t; banner >> t; ) { tok.push_back(to_lower(t)); }
+
+    if ( tok.empty() || tok[0] != "%%matrixmarket" ) {
+        fatal(file_name, 1, "missing \"%%MatrixMarket\" banner");
+    }
+    if ( tok.size() < 5 ) {
+        fatal(file_name, 1, "banner must read \"%%MatrixMarket matrix coordinate <field> <symmetry>\"");
+    }
+    if ( tok[1] != "matrix" ) {
+        fatal(file_name, 1, "unsupported object \"" + tok[1] + "\" (only \"matrix\" is supported)");
+    }
+    if ( tok[2] == "array" ) {
+        fatal(file_name, 1, "dense \"array\" format is not supported (only \"coordinate\")");
+    }
+    if ( tok[2] != "coordinate" ) {
+        fatal(file_name, 1, "unknown format \"" + tok[2] + "\"");
+    }
+
+    if      ( tok[3] == "real" )    { h.field = Field::Real; }
+    else if ( tok[3] == "integer" ) { h.field = Field::Integer; }
+    else if ( tok[3] == "pattern" ) { h.field = Field::Pattern; }
+    else if ( tok[3] == "complex" ) { h.field = Field::Complex; }
+    else { fatal(file_name, 1, "unknown field \"" + tok[3] + "\""); }
+
+    if      ( tok[4] == "general" )        { h.symmetry = Symmetry::General; }
+    else if ( tok[4] == "symmetric" )      { h.symmetry = Symmetry::Symmetric; }
+    else if ( tok[4] == "skew-symmetric" ) { h.symmetry = Symmetry::SkewSymmetric; }
+    else if ( tok[4] == "hermitian" )      { h.symmetry = Symmetry::Hermitian; }
+    else { fatal(file_name, 1, "unknown symmetry \"" + tok[4] + "\""); }
+
+    // Comment block (any length) and blank lines, then the size line.
+    bool have_size = false;
+    while ( std::getline(in, line) ) {
+        h.line_no++;
+        strip_cr(line);
+        if ( is_skippable(line) ) { continue; }
+        const char *p = line.c_str();
+        if ( !parse_int(p, h.nrows) || !parse_int(p, h.ncols) || !parse_int(p, h.nnz)
+             || *skip_space(p) != '\0' ) {
+            fatal(file_name, h.line_no, "size line must be \"<rows> <cols> <entries>\", got \"" + line + "\"");
+        }
+        have_size = true;
+        break;
+    }
+    if ( !have_size ) { fatal(file_name, h.line_no, "no size line"); }
+    return h;
+}
+
+inline const char *field_name(Field f)
+{
+    switch ( f ) {
+        case Field::Real: return "real";
+        case Field::Integer: return "integer";
+        case Field::Pattern: return "pattern";
+        case Field::Complex: return "complex";
+    }
+    return "?";
+}
+
+inline const char *symmetry_name(Symmetry s)
+{
+    switch ( s ) {
+        case Symmetry::General: return "general";
+        case Symmetry::Symmetric: return "symmetric";
+        case Symmetry::SkewSymmetric: return "skew-symmetric";
+        case Symmetry::Hermitian: return "hermitian";
+    }
+    return "?";
+}
+
+} // namespace mtx_reader
+
 template <typename T, typename ITYPE>
 void read_mtx_matrix_into_arrays(const char *mtx_file_name, std::pair<ITYPE, ITYPE> **locs, T **vals,
         ITYPE *nr, ITYPE *nc, ITYPE *nz)
 {
+    using namespace mtx_reader;
     auto start_time = std::chrono::high_resolution_clock::now();
 
-    *locs = NULL;
-    *vals = NULL;
+    *locs = nullptr;
+    *vals = nullptr;
 
     std::ifstream mtx_file(mtx_file_name);
-    char line[256];
-
-    bool has_vals = true;
-    bool is_complex = false;
-    bool is_symmetric = false;
-
-    // Read the first line and process header
-    mtx_file.getline(line, 256);
-    std::string head = std::string(line);
-    if ( head.find("pattern") != std::string::npos ) {
-        has_vals = false;
+    // Checked here so the message says the file could not be opened, not
+    // that it is empty (read_header).
+    if ( !mtx_file.is_open() ) {
+        std::cerr << "FATAL: cannot open matrix file: " << mtx_file_name << std::endl;
+        std::exit(EXIT_FAILURE);
     }
 
-    if ( head.find("complex") != std::string::npos ) {
-        is_complex = true;
-        has_vals = false; // Make has vals false -- only 1 of complex or vals possible
+    Header h = read_header(mtx_file, mtx_file_name);
+
+    const bool mirror = h.symmetry != Symmetry::General;
+    const bool skew = h.symmetry == Symmetry::SkewSymmetric;
+
+    print_status("Matrix header: %s %s, nrows %lld, ncols %lld, stored entries %lld\n",
+                 field_name(h.field), symmetry_name(h.symmetry), h.nrows, h.ncols, h.nnz);
+
+    // Capacity: every stored entry plus its mirror. It has to fit ITYPE, since
+    // the arrays are indexed by it and *nz returns the count in it.
+    const long long itype_max = (long long) std::numeric_limits<ITYPE>::max();
+    const long long capacity = mirror ? 2 * h.nnz : h.nnz;
+    if ( h.nrows <= 0 || h.ncols <= 0 || h.nnz <= 0 ) {
+        fatal(mtx_file_name, h.line_no, "unusable header (" + std::to_string(h.nrows) + " x "
+              + std::to_string(h.ncols) + ", " + std::to_string(h.nnz) + " non-zeros)");
+    }
+    if ( h.nrows > itype_max || h.ncols > itype_max || capacity > itype_max ) {
+        fatal(mtx_file_name, h.line_no, "matrix too large for the index type ("
+              + std::to_string(h.nrows) + " x " + std::to_string(h.ncols) + ", "
+              + std::to_string(capacity) + " entries after mirroring)");
     }
 
-    if ( head.find("symmetric") != std::string::npos ) {
-        is_symmetric = true;
-    }
+    *locs = new std::pair<ITYPE, ITYPE>[capacity]();
+    *vals = new T[capacity]();
 
-    print_status("Matrix header: is_symmetric %d, is_complex %d, is_pattern %d\n", is_symmetric, is_complex, !has_vals);
+    const int value_tokens = (h.field == Field::Pattern) ? 0 : (h.field == Field::Complex ? 2 : 1);
 
-    char c = mtx_file.get();
-    while (c == '%') {
-        mtx_file.getline(line, 256);
-        c = mtx_file.get();
-    }
-    mtx_file.unget();
+    long long stored = 0;   // data lines read
+    long long i = 0;        // entries written (stored + mirrored)
+    std::string line;
+    while ( std::getline(mtx_file, line) ) {
+        h.line_no++;
+        strip_cr(line);
+        if ( is_skippable(line) ) { continue; }
 
-    // Read matrix metadata
-    ITYPE nrows = 0, ncols = 0, nnz = 0;
-    mtx_file >> nrows >> ncols >> nnz;
-
-    // Read into buffers -- assume (row, col) pairs
-    if (is_symmetric) {
-        nnz = nnz * 2; // allocate twice the space for symmetric matrices
-    }
-    print_status("Matrix header: nrows %d, ncols %d, nnzs %d\n", nrows, ncols, nnz);
-
-    *nr = nrows; *nc = ncols; *nz = nnz;
-
-    *locs = new std::pair<ITYPE, ITYPE>[nnz]();
-    *vals = new T[nnz]();
-
-    if (! (*locs) || ! (*vals) ) {
-        print_error_exit("Could not allocate memory\n");
-    }
-
-    ITYPE i = 0;
-    while (!mtx_file.eof() && i < nnz) {
-        ITYPE t_row = -1;
-        ITYPE t_col = -1;
-        T t_val = -1;
-        if (has_vals) {
-            mtx_file >> t_row >> t_col >> t_val;
-        } else if (is_complex) {
-            double temp1, temp2;
-            mtx_file >> t_row >> t_col >> temp1 >> temp2;
-        } else {
-            mtx_file >> t_row >> t_col;
+        // Checked before writing: a file with more lines than its header
+        // announces must not write past the arrays.
+        if ( stored == h.nnz ) {
+            fatal(mtx_file_name, h.line_no, "more entries than the " + std::to_string(h.nnz)
+                  + " the header announces");
         }
 
-        // if we didn't read anything in this lot, break;
-        if (t_row == -1 || t_col == -1) { break; }
+        const char *p = line.c_str();
+        long long row = 0, col = 0;
+        double re = 0.0, im = 0.0;
+        bool ok = parse_int(p, row) && parse_int(p, col);
+        if ( ok && value_tokens >= 1 ) { ok = parse_real(p, re); }
+        if ( ok && value_tokens >= 2 ) { ok = parse_real(p, im); }
+        if ( ok ) { ok = (*skip_space(p) == '\0'); }
+        if ( !ok ) {
+            fatal(mtx_file_name, h.line_no, std::string("malformed ") + field_name(h.field)
+                  + " entry \"" + line + "\" (expected row, column"
+                  + (value_tokens == 0 ? "" : (value_tokens == 1 ? ", value" : ", real, imaginary")) + ")");
+        }
+        (void) im;   // complex: the real part is the value
 
-        (*locs)[i].first = t_row;
-        (*locs)[i].second = t_col;
-        (*locs)[i].first--;
-        (*locs)[i].second--;
-        (*vals)[i] = t_val != -1 ? t_val : ((T) (rand()%1048576))/ ((T)1048576) ;
+        if ( row < 1 || row > h.nrows || col < 1 || col > h.ncols ) {
+            fatal(mtx_file_name, h.line_no, "index (" + std::to_string(row) + ", " + std::to_string(col)
+                  + ") outside the 1-based range [1, " + std::to_string(h.nrows) + "] x [1, "
+                  + std::to_string(h.ncols) + "]");
+        }
+        if ( skew && row == col ) {
+            fatal(mtx_file_name, h.line_no, "skew-symmetric file stores a diagonal entry");
+        }
 
-        if ( is_symmetric && (*locs)[i].first != (*locs)[i].second ) {
-            (*locs)[i + 1].first = (*locs)[i].second;
-            (*locs)[i + 1].second = (*locs)[i].first;
-            (*vals)[i + 1] = (*vals)[i];
+        T v;
+        if ( h.field == Field::Pattern ) {
+            v = ((T) (rand() % SYNTHETIC_VALUE_RANGE)) / ((T) SYNTHETIC_VALUE_RANGE);
+        } else {
+            v = (T) re;
+            if ( !is_finite_value(v) ) {
+                fatal(mtx_file_name, h.line_no, "value \"" + line + "\" is not a finite "
+                      + std::string(sizeof(T) == 4 ? "float" : "double"));
+            }
+        }
+
+        (*locs)[i].first = (ITYPE) (row - 1);
+        (*locs)[i].second = (ITYPE) (col - 1);
+        (*vals)[i] = v;
+        #ifdef DEBUG_MTX_READER
+            std::cerr << i << ": " << (*locs)[i].first << " " << (*locs)[i].second << " " << v << std::endl;
+        #endif
+        i++;
+
+        if ( mirror && row != col ) {
+            (*locs)[i].first = (ITYPE) (col - 1);
+            (*locs)[i].second = (ITYPE) (row - 1);
+            (*vals)[i] = skew ? -v : v;
             i++;
         }
-
-        #ifdef DEBUG_MTX_READER
-            std::cerr << i << ": " << (*locs)[i].first << " " << (*locs)[i].second << std::endl;
-        #endif
-        i++;
+        stored++;
     }
-    if (i > nnz) { print_error_exit("Error reading matrix file\n"); }
 
-    // make sure to update the returned nnz count
-    *nz = i;
+    if ( mtx_file.bad() ) {
+        fatal(mtx_file_name, h.line_no, "read error");
+    }
+    if ( stored != h.nnz ) {
+        fatal(mtx_file_name, h.line_no, "truncated: the header announces " + std::to_string(h.nnz)
+              + " entries, the file stores " + std::to_string(stored));
+    }
 
-    // close the matrix file
+    *nr = (ITYPE) h.nrows;
+    *nc = (ITYPE) h.ncols;
+    *nz = (ITYPE) i;   // after mirroring; diagonal entries are not doubled
+
     mtx_file.close();
 
     auto end_time = std::chrono::high_resolution_clock::now();
-    print_status( "MTX read from file -- M: %ld, N: %ld, NNZ: %ld -- time: %f\n", nrows, ncols, nnz, std::chrono::duration<double>(end_time - start_time).count() );
+    print_status( "MTX read from file -- M: %lld, N: %lld, NNZ: %lld -- time: %f\n",
+                  (long long) *nr, (long long) *nc, (long long) *nz,
+                  std::chrono::duration<double>(end_time - start_time).count() );
 }
 
+// The DLMC .smtx format is not supported: fail rather than misparse it.
 template <typename T, typename ITYPE>
-void read_smtx_matrix_into_arrays(const char *mtx_file_name, std::pair<ITYPE, ITYPE> **locs, T **vals, ITYPE *nr, ITYPE *nc, ITYPE *nz)
+void read_smtx_matrix_into_arrays(const char *mtx_file_name, std::pair<ITYPE, ITYPE> **locs, T **vals,
+        ITYPE *nr, ITYPE *nc, ITYPE *nz)
 {
-    auto start_time = std::chrono::high_resolution_clock::now();
-
-    *locs = NULL;
-    *vals = NULL;
-
-    std::ifstream mtx_file(mtx_file_name);
-    char line[256];
-
-    // read the first line -- rows cols nnzs
-    ITYPE nrows = 0, ncols = 0, nnz = 0;
-    mtx_file >> (*nr) >> (*nc) >> (*nz);
-
-    *locs = new std::pair<ITYPE, ITYPE>[*nz]();
-    *vals = new T[*nz]();
-
-    if (! (*locs) || ! (*vals) ) {
-        print_error_exit("Could not allocate memory\n");
-    }
-
-    ITYPE i = 0;
-    ITYPE t_row = 0;
-    while (!mtx_file.eof() && i < *nz) {
-        ITYPE t_col = 0;
-        mtx_file >> t_col;
-        if (t_col == 0) {
-            t_row++;    // increment the row -- wrap around
-        }
-
-        T t_val = ((T) (i % 100)) / 100;
-
-        (*locs)[i].first = t_row;
-        (*locs)[i].second = t_col;
-        (*vals)[i] = t_val;
-
-        #ifdef DEBUG_MTX_READER
-            std::cerr << i << ": " << (*locs)[i].first << " " << (*locs)[i].second << std::endl;
-        #endif
-        i++;
-    }
-
-    assert(i == *nz);
-
-    // close the matrix file
-    mtx_file.close();
-    auto end_time = std::chrono::high_resolution_clock::now();
-    print_status( "S-MTX read from file -- M: %ld, N: %ld, NNZ: %ld -- time: %f\n", nrows, ncols, nnz, std::chrono::duration<double>(end_time - start_time).count() );
+    *locs = nullptr;
+    *vals = nullptr;
+    *nr = *nc = *nz = 0;
+    std::cerr << "FATAL: .smtx matrices are not supported (convert to Matrix Market .mtx): "
+              << mtx_file_name << std::endl;
+    std::exit(EXIT_FAILURE);
 }
+
 
 template <typename T, typename ITYPE>
 CSR<T, ITYPE> *read_mtx_matrix(const char *mtx_file_name, bool inplace = false)
@@ -194,27 +396,28 @@ CSR<T, ITYPE> *read_mtx_matrix(const char *mtx_file_name, bool inplace = false)
     return spm;
 }
 
-template<typename T, typename ITYPE>
+// Size line of a Matrix Market file: rows, cols and stored entries (as stored,
+// i.e. one triangle of a symmetric file). Validates the banner like
+// read_mtx_matrix_into_arrays() but does not read the entries.
+template <typename T, typename ITYPE>
 void parse_matrix_header(const char *mtx_file_name, ITYPE *nrows, ITYPE *ncols, ITYPE *nnzs)
 {
     std::ifstream mtx_file(mtx_file_name);
-    char line[256];
-
-    // Read the first line and process header
-    mtx_file.getline(line, 256);
-    std::string head = std::string(line);
-
-    char c = mtx_file.get();
-    while (c == '%') {
-        mtx_file.getline(line, 256);
-        c = mtx_file.get();
+    if ( !mtx_file.is_open() ) {
+        std::cerr << "FATAL: cannot open matrix file: " << mtx_file_name << std::endl;
+        std::exit(EXIT_FAILURE);
     }
-    mtx_file.unget();
-
-    // Read the matrix size, etc
-    mtx_file >> *nrows >> *ncols >> *nnzs;
+    mtx_reader::Header h = mtx_reader::read_header(mtx_file, mtx_file_name);
+    const long long itype_max = (long long) std::numeric_limits<ITYPE>::max();
+    if ( h.nrows > itype_max || h.ncols > itype_max || h.nnz > itype_max ) {
+        mtx_reader::fatal(mtx_file_name, h.line_no, "matrix too large for the index type");
+    }
+    *nrows = (ITYPE) h.nrows;
+    *ncols = (ITYPE) h.ncols;
+    *nnzs = (ITYPE) h.nnz;
     mtx_file.close();
 }
+
 
 template<typename T, typename ITYPE>
 CSC<T, ITYPE> *read_mtx_matrix_csc(const char *mtx_file_name)
