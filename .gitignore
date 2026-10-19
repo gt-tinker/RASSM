@@ -1,0 +1,7 @@
+build/
+build-*/
+logs/
+output/
+*.o
+.DS_Store
+.ipynb_checkpoints/

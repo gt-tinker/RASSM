@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "RASSM"
+type: software
+authors:
+  - family-names: "Jain"
+    given-names: "Anirudh"
+  - family-names: "Gupta"
+    given-names: "Pulkit"
+  - family-names: "Conte"
+    given-names: "Thomas M."
+repository-code: "https://github.com/gt-tinker/RASSM"
+url: "https://github.com/gt-tinker/RASSM"
+license: MIT
+preferred-citation:
+  type: conference-paper
+  title: "RASSM: Residue-based Acceleration of Single Sparse Matrix Computation via Adaptive Tiling"
+  authors:
+    - family-names: "Jain"
+      given-names: "Anirudh"
+    - family-names: "Gupta"
+      given-names: "Pulkit"
+    - family-names: "Conte"
+      given-names: "Thomas M."
+  collection-title: "Proceedings of the 30th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 1 (ASPLOS '25)"
+  conference:
+    name: "ASPLOS '25"
+  publisher:
+    name: "Association for Computing Machinery"
+  year: 2025
+  start: 907
+  end: 923
+  doi: "10.1145/3669940.3707219"
+  url: "https://doi.org/10.1145/3669940.3707219"
