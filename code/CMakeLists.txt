@@ -110,3 +110,46 @@ else()
         target_compile_definitions(rassm PRIVATE LINUX=1)
     endif()
 endif()
+
+# ---------------------------------------------------------------------------
+# Tests: plain executables that exit 0 on success; no Boost needed.
+#     make check            (builds the tests, then runs them)
+# or  make <test> && ctest --output-on-failure
+#   reader_conformance  Matrix Market files the reader must read or reject
+#   check_strict        the correctness checks catch dropped, wrong and NaN
+#                       outputs and pass correct ones
+#   golden_tiling       the tiler and the ATM on synthetic matrices against
+#                       tests/golden_tiling.txt; after an intended tiling
+#                       change: ./golden_tiling --update <src>/code/tests/golden_tiling.txt
+#   kernel_check        every SpMM and SDDMM kernel against the reference
+# ---------------------------------------------------------------------------
+enable_testing()
+
+set(RASSM_TESTS reader_conformance check_strict golden_tiling kernel_check)
+foreach(t ${RASSM_TESTS})
+    add_executable(${t} EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tests/${t}.cpp"
+                        "${CMAKE_SOURCE_DIR}/src/util.cpp" "${CMAKE_SOURCE_DIR}/src/global.cpp")
+    target_include_directories(${t} PRIVATE "${CMAKE_SOURCE_DIR}/tests")
+    target_link_libraries(${t} OpenMP::OpenMP_CXX)
+    # The tiler's stop rules compare doubles; without fast-math every
+    # compiler gives the same answer, so the golden hashes are portable.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -fno-fast-math)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Intel")
+        target_compile_options(${t} PRIVATE -fp-model=precise)
+    endif()
+endforeach()
+target_sources(kernel_check PRIVATE "${CMAKE_SOURCE_DIR}/jstream/model.cc")
+
+add_test(NAME reader_conformance
+         COMMAND reader_conformance "${CMAKE_CURRENT_BINARY_DIR}/reader_conformance_files")
+add_test(NAME check_strict COMMAND check_strict)
+add_test(NAME golden_tiling COMMAND golden_tiling "${CMAKE_SOURCE_DIR}/tests/golden_tiling.txt")
+add_test(NAME kernel_check COMMAND kernel_check "${CMAKE_SOURCE_DIR}/../data/test/FA.mtx")
+set_tests_properties(${RASSM_TESTS} PROPERTIES TIMEOUT 600)
+
+add_custom_target(check
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+    DEPENDS ${RASSM_TESTS}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    COMMENT "Running the tests")
