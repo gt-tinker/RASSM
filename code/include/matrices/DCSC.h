@@ -135,7 +135,7 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
         temp[i].grp = temp[i].row / segment_size;
     }
 
-    this->aux = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * (this->num_segments + 1) );
+    this->aux = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (this->num_segments + 1) );
     std::memset( this->aux, 0, sizeof(ITYPE) * (this->num_segments + 1) );
 
     // std::cout << "Number of segments: " << num_segments << std::endl;
@@ -163,11 +163,11 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
 
 
     ITYPE num_active_cols = aux[num_segments];
-    this->cols = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * num_active_cols );
-    this->col_ptr = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * (num_active_cols + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * num_active_cols );
+    this->col_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_active_cols + 1) );
     std::memset( this->col_ptr, 0, sizeof(ITYPE) * (num_active_cols + 1) );
-    this->rows = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * nnzs );
-    this->vals = (T *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(T) * nnzs );
+    this->rows = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs );
 
     col_ptr[0] = -1;
     temp_panel = -1;
@@ -223,15 +223,15 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
 template <typename T, typename ITYPE>
 DCSC<T, ITYPE>::DCSC( DCSC<T, ITYPE> &other ) : nrows(other.nrows), ncols(other.ncols), nnzs(other.nnzs), num_segments(other.num_segments)
 {
-    this->aux = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof( ITYPE ) * (this->num_segments + 1) );
+    this->aux = (ITYPE *) alloc_aligned(sizeof( ITYPE ) * (this->num_segments + 1) );
     ITYPE num_col_ptrs = other.aux[ num_segments ];
 
     std::cout << "Other.num_col_ptrs: " << other.aux[ num_segments ] << std::endl;
 
-    this->col_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_col_ptrs + 1) );
-    this->cols = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_col_ptrs) );
-    this->rows = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * this->nnzs );
-    this->vals = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(T) * this->nnzs );
+    this->col_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_col_ptrs + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_col_ptrs) );
+    this->rows = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * this->nnzs );
 
     // #pragma omp parallel for num_threads(8) schedule(static, 8)
     for ( ITYPE i = 0; i < (num_segments + 1); i++ ) {
@@ -287,7 +287,7 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
 
     // std::cout << "Real nnzs: " << nnzs << std::endl;
 
-    this->panel_Tk = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * this->num_segments);
+    this->panel_Tk = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->num_segments);
     for (ITYPE i = 0; i < num_panels; i++) {
         this->panel_Tk[i] = worklist[i].Tk;
     }
@@ -306,7 +306,7 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
         }
     }
 
-    this->aux = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * (this->num_segments + 1) );
+    this->aux = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (this->num_segments + 1) );
     std::memset( this->aux, 0, sizeof(ITYPE) * (this->num_segments + 1) );
 
     // std::cout << "Number of segments: " << num_segments << std::endl;
@@ -334,11 +334,11 @@ DCSC<T, ITYPE>::DCSC(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYP
 
 
     ITYPE num_active_cols = aux[num_segments];
-    this->cols = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * num_active_cols );
-    this->col_ptr = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * (num_active_cols + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * num_active_cols );
+    this->col_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_active_cols + 1) );
     std::memset( this->col_ptr, 0, sizeof(ITYPE) * (num_active_cols + 1) );
-    this->rows = (ITYPE *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(ITYPE) * nnzs );
-    this->vals = (T *) std::aligned_alloc( ALIGNED_ACCESS, sizeof(T) * nnzs );
+    this->rows = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs );
 
     col_ptr[0] = -1;
     temp_panel = -1;

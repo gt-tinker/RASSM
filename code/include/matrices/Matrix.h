@@ -26,7 +26,7 @@ public:
     Matrix(ITYPE nrows, ITYPE ncols) : nrows(nrows), ncols(ncols) {
         size_t bytes_allocated = (nrows * ncols * sizeof(T)) + (nrows * ncols * sizeof(T)) % ALIGNED_ACCESS;
 
-        _data = (T *) std::aligned_alloc( ALIGNED_ACCESS, bytes_allocated );
+        _data = (T *) alloc_aligned(bytes_allocated );
 
         std::memset( _data, 0, (nrows * ncols * sizeof(T)) );
     }
@@ -37,7 +37,7 @@ public:
 
         size_t bytes_allocated = (nrows * ncols * sizeof(T)) + (nrows * ncols * sizeof(T)) % ALIGNED_ACCESS;
 
-        _data = (T *) std::aligned_alloc( ALIGNED_ACCESS, bytes_allocated );
+        _data = (T *) alloc_aligned(bytes_allocated );
 
         std::memset( _data, 0, (nrows * ncols * sizeof(T)) );
     }

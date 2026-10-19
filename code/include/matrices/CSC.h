@@ -61,11 +61,11 @@ CSC<T, ITYPE>::CSC(ITYPE nr, ITYPE nc, ITYPE nz, std::pair<ITYPE, ITYPE> *pairs,
     // Sort in column major order
     std::qsort(temp, nnzs, sizeof(struct v_struct), compare2);
 
-    this->vals = (T*) std::aligned_alloc(ALLOC_ALIGNMENT, nnz * sizeof(T));
+    this->vals = (T*) alloc_aligned(nnz * sizeof(T));
     std::memset(vals, 0, nnz * sizeof(T));
-    this->rows = (ITYPE*) std::aligned_alloc(ALLOC_ALIGNMENT, nnz * sizeof(ITYPE));
+    this->rows = (ITYPE*) alloc_aligned(nnz * sizeof(ITYPE));
     std::memset(rows, 0, nnz * sizeof(ITYPE));
-    this->col_ptr = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, (ncols + 1) * sizeof(ITYPE));
+    this->col_ptr = (ITYPE *) alloc_aligned((ncols + 1) * sizeof(ITYPE));
     std::memset(col_ptr, 0, (ncols + 1) * sizeof(ITYPE));
 
     for (ITYPE i = 0; i < nnz; i++) {

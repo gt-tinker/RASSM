@@ -72,12 +72,12 @@ template <typename T, typename ITYPE>
 CSR<T, ITYPE>::CSR(ITYPE nr, ITYPE nc, ITYPE nz, bool vals_only) : nrows(nr), ncols(nc), nnzs(nz), vals_only(vals_only)
 {
     // allocate arrays and call it a day
-    this->vals = (T *)std::aligned_alloc(ALLOC_ALIGNMENT, nz * sizeof(T));
+    this->vals = (T *)alloc_aligned(nz * sizeof(T));
     std::memset(this->vals, 0, nz * sizeof(T));
 
     if (!vals_only) {
-        this->cols = (ITYPE *)std::aligned_alloc(64, nz * sizeof(ITYPE));
-        this->row_ptr = (ITYPE *)std::aligned_alloc(64, (nr + 1) * sizeof(ITYPE));
+        this->cols = (ITYPE *)alloc_aligned(nz * sizeof(ITYPE));
+        this->row_ptr = (ITYPE *)alloc_aligned((nr + 1) * sizeof(ITYPE));
 
         assert(this->vals && this->cols && this->row_ptr && "could not allocate CSR matrix");
 
@@ -89,7 +89,7 @@ CSR<T, ITYPE>::CSR(ITYPE nr, ITYPE nc, ITYPE nz, bool vals_only) : nrows(nr), nc
 template <typename T, typename ITYPE>
 CSR<T, ITYPE>::CSR(ITYPE nrows, ITYPE ncols) : nrows(nrows), ncols(ncols)
 {
-    this->row_ptr = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * (this->nrows + 1));
+    this->row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (this->nrows + 1));
     std::memset(this->row_ptr, 0, sizeof(ITYPE) * (this->nrows + 1));
 }
 
@@ -97,8 +97,8 @@ template <typename T, typename ITYPE>
 void CSR<T, ITYPE>::init_memory(ITYPE nnzs)
 {
     this->nnzs = nnzs;
-    this->cols = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * nnzs);
-    this->vals = (T *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(T) * nnzs);
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs);
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs);
 }
 
 template <typename T, typename ITYPE>
@@ -147,9 +147,9 @@ CSR<T, ITYPE>::CSR(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
 template <typename T, typename ITYPE>
 CSR<T, ITYPE>::CSR( CSR<T, ITYPE> &other ) : nrows(other.nrows), ncols(other.ncols), nnzs(other.nnzs)
 {
-    this->row_ptr = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * (this->nrows + 1));
-    this->cols = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * this->nnzs);
-    this->vals = (T *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(T) * this->nnzs);
+    this->row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (this->nrows + 1));
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->nnzs);
+    this->vals = (T *) alloc_aligned(sizeof(T) * this->nnzs);
 
     #pragma omp parallel for schedule(static)
     for (ITYPE i = 0; i < (this->nrows + 1); i++) {
@@ -167,8 +167,8 @@ template <typename T, typename ITYPE>
 void CSR<T, ITYPE>::augment_panel_ptrs(ITYPE num_panels, struct workitem *worklist)
 {
     this->num_panels = num_panels;
-    this->panel_ptr = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1));
-    this->panel_Tk = (ITYPE *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1));
+    this->panel_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1));
+    this->panel_Tk = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1));
     std::memset(this->panel_ptr, 0, sizeof(ITYPE) * (num_panels + 1));
     for (ITYPE panel = 0; panel < (num_panels + 1); panel++) {
         this->panel_ptr[panel] = worklist[panel].start_row;

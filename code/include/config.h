@@ -3,7 +3,9 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <map>
+#include <string>
 
 using ITYPE = int32_t;
 // using ITYPE = int64_t;
@@ -67,8 +69,26 @@ using TYPE = double;
         #define rdtsc  __builtin_ia32_rdtsc
     #endif
 #else
+    // Not x86 (e.g. AArch64): the fences are no-ops and readTSC() reads the
+    // architectural counter instead of the TSC.
     #define mfence()
     #define lfence()
+
+    // The hand-vectorized J-Stream kernel is written against 4-wide double
+    // AVX2 registers. A generic vector of the same width keeps it building
+    // here; GCC and Clang lower it to pairs of NEON instructions.
+    typedef double rtype __attribute__((vector_size(32)));
+
+    inline rtype vload(const double *p) { rtype r; std::memcpy(&r, p, sizeof(r)); return r; }
+    inline void vstore(double *p, rtype v) { std::memcpy(p, &v, sizeof(v)); }
+    inline rtype vset(double x) { return (rtype){ x, x, x, x }; }
+    inline rtype vfma(rtype a, rtype b, rtype c) { return a * b + c; }
+#endif
+
+// __assume_aligned is an Intel compiler builtin. GCC and Clang spell the
+// same hint __builtin_assume_aligned.
+#ifndef INTEL_COMPILER
+    #define __assume_aligned(ptr, align) ((void) __builtin_assume_aligned((ptr), (align)))
 #endif
 
 // #define DEBUG
@@ -105,8 +125,9 @@ extern ITYPE CACHE_NUM_WAYS;
 
 // #define LARGE_ARRAY      // uncomment this to allocate a single large array of layers * matrix size
 
-// #define CLOCK_FREQUENCY ((double) (2.2E9))
-#define CLOCK_FREQUENCY ((double) (2.6E9))
+// Cycles-to-seconds divisor: the frequency of the counter readTSC() reads,
+// measured at startup (clock_frequency() in utils/util.h).
+#define CLOCK_FREQUENCY (clock_frequency())
 
 /////////////////////// System memory configuration ///////////////////////
 const size_t MEMORY_CAPACITY = ((size_t)128 * (size_t)1024 * (size_t)1024 * (size_t)1024); // 128 GiB

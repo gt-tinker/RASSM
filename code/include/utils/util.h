@@ -26,9 +26,19 @@
 extern TYPE *A;
 extern TYPE *B;
 
+// std::aligned_alloc requires the size to be a multiple of the alignment.
+// glibc does not check it, but other C libraries (macOS, the BSDs) return
+// NULL, and most sizes here are not multiples of 64. Round the size up.
+inline void *alloc_aligned(size_t size)
+{
+    size_t padded = ((size + ALLOC_ALIGNMENT - 1) / ALLOC_ALIGNMENT) * ALLOC_ALIGNMENT;
+    if ( padded == 0 ) { padded = ALLOC_ALIGNMENT; }
+    return std::aligned_alloc(ALLOC_ALIGNMENT, padded);
+}
+
 #define ALLOC_ALIGNED_MEMORY
 #ifdef ALLOC_ALIGNED_MEMORY
-    #define ALLOC_MEMORY(size) std::aligned_alloc(ALLOC_ALIGNMENT, size)
+    #define ALLOC_MEMORY(size) alloc_aligned(size)
 #else
     #define ALLOC_MEMORY(size) std::malloc(size)
 #endif
@@ -166,7 +176,7 @@ inline unsigned long long readTSC()
 inline __attribute__((always_inline)) unsigned long long rdtscp()
 {
     unsigned long long tsc;
-    #ifdef INTEL_COMPILER
+    #if defined(__x86_64__) || defined(__i386__)
         unsigned long a, d, c;
 
         __asm__ volatile("rdtscp" : "=a" (a), "=d" (d), "=c" (c));
@@ -176,6 +186,34 @@ inline __attribute__((always_inline)) unsigned long long rdtscp()
         asm volatile("mrs %0, cntvct_el0" : "=r" (tsc));
     #endif
     return tsc;
+}
+
+// Frequency in Hz of the counter readTSC() reads. On x86 this is the TSC,
+// which ticks at the processor's nominal frequency, so it is measured once
+// against steady_clock (it used to be a fixed 2.6 GHz, which is only right
+// on a 2.6 GHz part). On AArch64 the counter's frequency is read from
+// cntfrq_el0 (24 MHz on Apple silicon).
+inline double measure_counter_frequency()
+{
+    #if defined(__x86_64__) || defined(__i386__)
+        using clk = std::chrono::steady_clock;
+        auto wall_start = clk::now();
+        unsigned long long tsc_start = readTSC();
+        while ( std::chrono::duration<double>(clk::now() - wall_start).count() < 0.05 ) { }
+        unsigned long long tsc_end = readTSC();
+        double elapsed = std::chrono::duration<double>(clk::now() - wall_start).count();
+        return ((double) (tsc_end - tsc_start)) / elapsed;
+    #else
+        unsigned long long freq;
+        asm volatile("mrs %0, cntfrq_el0" : "=r" (freq));
+        return (double) freq;
+    #endif
+}
+
+inline double clock_frequency()
+{
+    static const double f = measure_counter_frequency();
+    return f;
 }
 
 inline bool comp_double(double A, double B, double eps = 0.005)

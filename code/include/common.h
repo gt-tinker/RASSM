@@ -87,26 +87,6 @@ struct RangeInfo {
         return *this;
     }
 
-    RangeInfo& operator &= (RangeInfo &rhs)
-    {
-        for ( auto &rhs_it : rhs.range ) {
-            auto this_it = this->range.find(rhs_it.first);
-            if ( this_it != this->range.end() ) {
-                if ( rhs_it.second.second > this_it->second.second ) {
-                    this_it->second.second = rhs_it.second.second;
-                }
-            }
-        }
-        for ( auto it = this->range.begin(); it != this->range.end(); ) {
-            auto rhs_it = rhs.find(it->first);
-            if ( rhs_it == rhs.end() ) {
-                it = this->range.erase(it);
-            } else {
-                it++;
-            }
-        }
-    }
-
     // write an assign method overload
     RangeInfo& operator = (RangeInfo &rhs)
     {

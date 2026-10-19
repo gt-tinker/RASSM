@@ -85,9 +85,9 @@ void ATM<T, ITYPE>::mark_special_rows(std::vector<panel_t> &panels)
         }
 
         print_status("Special Row Count: %ld\n", num_special_rows);
-        this->special_row_ndx = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * this->special_count );
-        this->special_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * this->special_count );
-        this->special_row_panel = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * this->special_count );
+        this->special_row_ndx = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->special_count );
+        this->special_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->special_count );
+        this->special_row_panel = (ITYPE *) alloc_aligned(sizeof(ITYPE) * this->special_count );
 
         ITYPE ptr = 0;
         for ( ITYPE i = 0; i < nrows; i++ ) {
@@ -152,15 +152,15 @@ static ITYPE find_panel_atm(ITYPE row, ITYPE num_panels, struct panel_t *panels)
 template<typename T, typename ITYPE>
 ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE> *pairs, T *vals, ITYPE num_panels, struct panel_t *panels) : nrows(nrows), ncols(ncols), nnzs(nnzs), num_panels(num_panels)
 {
-    this->panel_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) );
-    this->row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (nrows + 1) );
-    this->cols = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * nnzs );
-    this->vals = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(T) * nnzs );
+    this->panel_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) );
+    this->row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (nrows + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs );
 
     // required for indexing into the panel_ptr
-    this->panel_offset = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) );
-    this->panel_start = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels) );
-    this->panel_Ti = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * num_panels );
+    this->panel_offset = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) );
+    this->panel_start = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels) );
+    this->panel_Ti = (ITYPE *) alloc_aligned(sizeof(ITYPE) * num_panels );
 
 
     struct v_struct *temp = new struct v_struct[nnzs];
@@ -228,7 +228,7 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
         panel_offset[i] += panel_offset[i - 1];
     }
 
-    tile_row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (tile_ptr_array_size) );
+    tile_row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (tile_ptr_array_size) );
 
     #pragma omp parallel for num_threads(8)
     for ( ITYPE i = 0; i < ( tile_ptr_array_size + 1); i++ ) {
@@ -332,15 +332,15 @@ template<typename T, typename ITYPE>
 ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE> *pairs, T *vals, ITYPE num_panels, std::vector<struct panel_t> &panels) : nrows(nrows), ncols(ncols), nnzs(nnzs), num_panels(num_panels)
 {
     auto start_time = std::chrono::high_resolution_clock::now();
-    this->panel_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) );
-    this->row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (nrows + 1) );
-    this->cols = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * nnzs );
-    this->vals = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(T) * nnzs );
+    this->panel_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) );
+    this->row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (nrows + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs );
 
     // required for indexing into the panel_ptr
-    this->panel_offset = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) );
-    this->panel_start = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels) );
-    this->panel_Ti = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * num_panels );
+    this->panel_offset = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) );
+    this->panel_start = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels) );
+    this->panel_Ti = (ITYPE *) alloc_aligned(sizeof(ITYPE) * num_panels );
 
     struct v_struct *temp = new struct v_struct[nnzs];
 
@@ -409,7 +409,7 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
         panel_offset[i] += panel_offset[i - 1];
     }
 
-    tile_row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (tile_ptr_array_size + 1) );
+    tile_row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (tile_ptr_array_size + 1) );
 
     #pragma omp parallel for num_threads(8)
     for ( ITYPE i = 0; i < ( tile_ptr_array_size + 1); i++ ) {
@@ -488,15 +488,15 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
 {
     auto start_time = std::chrono::high_resolution_clock::now();
 
-    this->panel_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) );
-    this->row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (nrows + 1) );
-    this->cols = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * nnzs );
-    this->vals = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(T) * nnzs );
+    this->panel_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) );
+    this->row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (nrows + 1) );
+    this->cols = (ITYPE *) alloc_aligned(sizeof(ITYPE) * nnzs );
+    this->vals = (T *) alloc_aligned(sizeof(T) * nnzs );
 
     // required for indexing into the panel_ptr
-    this->panel_offset = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels + 1) ); // panel offset into the tile_row_ptr array
-    this->panel_start = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (num_panels) );      // starting row of each panel
-    this->panel_Ti = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * num_panels );           // height of each panel
+    this->panel_offset = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels + 1) ); // panel offset into the tile_row_ptr array
+    this->panel_start = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (num_panels) );      // starting row of each panel
+    this->panel_Ti = (ITYPE *) alloc_aligned(sizeof(ITYPE) * num_panels );           // height of each panel
 
     struct v_struct *temp = new struct v_struct[nnzs];
 
@@ -559,7 +559,7 @@ ATM<T, ITYPE>::ATM(ITYPE nrows, ITYPE ncols, ITYPE nnzs, std::pair<ITYPE, ITYPE>
     }
 
     // Setup tile row ptrs
-    this->tile_row_ptr = (ITYPE *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(ITYPE) * (tile_ptr_array_size + 1) );
+    this->tile_row_ptr = (ITYPE *) alloc_aligned(sizeof(ITYPE) * (tile_ptr_array_size + 1) );
 
     #pragma omp parallel for num_threads(8)
     for ( ITYPE i = 0; i < ( tile_ptr_array_size + 1); i++ ) { tile_row_ptr[i] = 0; }

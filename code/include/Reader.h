@@ -355,7 +355,7 @@ ATM<T, ITYPE> *read_mtx_matrix_atm(const char *mtx_file_name, std::vector<struct
 template<typename T, typename ITYPE>
 T *generate_dense(size_t size)
 {
-    T *m = (T *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(T) * size);
+    T *m = (T *) alloc_aligned(sizeof(T) * size);
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {
@@ -368,7 +368,7 @@ T *generate_dense(size_t size)
 template<typename T, typename ITYPE>
 T *generate_zeroes(size_t size)
 {
-    T *m = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(T) * size);
+    T *m = (T *) alloc_aligned(sizeof(T) * size);
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {
@@ -388,7 +388,7 @@ T *generate_dense(ITYPE nrows, ITYPE ncols, ITYPE layers = 1)
     // std::cout << "Per Matrix Allocation: " << ((size_t) sizeof(T) * (size_t) nrows * (size_t) ncols) << std::endl;
     // std::cout << "Is size cache block aligned: " << (((size_t) sizeof(T) * (size_t) nrows * (size_t) ncols) % ((size_t) ALLOC_ALIGNMENT)) << std::endl;
 
-    T *m = (T *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(T) * size);
+    T *m = (T *) alloc_aligned(sizeof(T) * size);
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {
@@ -411,7 +411,7 @@ T *generate_zeroes(ITYPE nrows, ITYPE ncols, ITYPE layers = 1)
 {
     if (layers < 1) { layers = 1; }
     size_t size = (size_t) nrows * (size_t) ncols * (size_t) layers;
-    T *m = (T *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(T) * size);
+    T *m = (T *) alloc_aligned(sizeof(T) * size);
 
     #pragma omp parallel for
     for (size_t i = 0; i < size; i++) {

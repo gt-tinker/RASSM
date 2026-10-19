@@ -166,8 +166,8 @@ static void reset_matrix_helper(T **arr, size_t size, ITYPE layers)
 
 #ifdef RUN_CORRECTNESS_CHECK
 #define RUN_CHECK(f, A, Ti, Tk) {                                                                                                           \
-                                    T *check_O = (T *) std::aligned_alloc( ALLOC_ALIGNMENT,  nrows * (feature + PADDING_C) * sizeof(T) );   \
-                                    T *O = (T *) std::aligned_alloc( ALLOC_ALIGNMENT, nrows * (feature + PADDING_C) * sizeof(T) );          \
+                                    T *check_O = (T *) alloc_aligned(nrows * (feature + PADDING_C) * sizeof(T) );   \
+                                    T *O = (T *) alloc_aligned(nrows * (feature + PADDING_C) * sizeof(T) );          \
                                                                                                                                             \
                                     reset_matrix_helper<T, ITYPE>( check_O, (size_t) (nrows * (feature + PADDING_C)) );                     \
                                     reset_matrix_helper<T, ITYPE>( O, (size_t) (nrows * (feature + PADDING_C)) );                           \
@@ -326,6 +326,10 @@ void data_movement_experiment( std::string mtx_filename, ITYPE feature, ITYPE Ti
 
         RUN_TIMING(spmm_atm_kstream_compiler_vectorized, S_atm, Ti, Tj);
     } else if (run_mode == runtype::INTEL_MKL) {
+#ifndef INTEL_COMPILER
+        // mkl_spblas.h is only included in the Intel compiler build above.
+        print_error_exit("[Experiment]: INTEL_MKL needs a build with the Intel compiler and MKL\n");
+#else
         PRINT_TYPE("INTEL MKL SPMM");
 
         sparse_matrix_t mkl_S;
@@ -339,9 +343,9 @@ void data_movement_experiment( std::string mtx_filename, ITYPE feature, ITYPE Ti
         MKL_INT mkl_ncols = S_csr->ncols;
         MKL_INT mkl_feature = feature;
         MKL_INT mkl_nnzs = S_csr->nnzs;
-        MKL_INT *mkl_row_start = (MKL_INT *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(MKL_INT) * mkl_nrows);
-        MKL_INT *mkl_row_end = (MKL_INT *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(MKL_INT) * mkl_nrows);
-        MKL_INT *mkl_cols = (MKL_INT *) std::aligned_alloc(ALLOC_ALIGNMENT, sizeof(MKL_INT) * mkl_nnzs);
+        MKL_INT *mkl_row_start = (MKL_INT *) alloc_aligned(sizeof(MKL_INT) * mkl_nrows);
+        MKL_INT *mkl_row_end = (MKL_INT *) alloc_aligned(sizeof(MKL_INT) * mkl_nrows);
+        MKL_INT *mkl_cols = (MKL_INT *) alloc_aligned(sizeof(MKL_INT) * mkl_nnzs);
 
         for ( ITYPE i = 0; i < mkl_nrows; i++ ) {
             mkl_row_start[i] = S_csr->row_ptr[i];
@@ -390,6 +394,7 @@ void data_movement_experiment( std::string mtx_filename, ITYPE feature, ITYPE Ti
         MEM_RESET(C, countC, layers);
 
         RUN_MKL_TIMING;
+#endif // INTEL_COMPILER
 
     } else {
         print_error_exit("[Experiment]: Unknown run-mode\n");
@@ -633,7 +638,7 @@ void data_movement_experiment_sddmm( std::string mtx_filename, ITYPE feature, IT
 
         ITYPE temp_panel_Tk[num_panels];
 
-        std::pair<ITYPE, ITYPE> *pairs_worklist = (std::pair<ITYPE, ITYPE> *) std::aligned_alloc( ALLOC_ALIGNMENT, sizeof(std::pair<ITYPE, ITYPE>) * max_panels_per_thread * num_threads );
+        std::pair<ITYPE, ITYPE> *pairs_worklist = (std::pair<ITYPE, ITYPE> *) alloc_aligned(sizeof(std::pair<ITYPE, ITYPE>) * max_panels_per_thread * num_threads );
         for (ITYPE tid = 0; tid < num_threads; tid++) {
             for (ITYPE p = 0; p < num_panels_per_thread[tid]; p++) {
                 ITYPE panel_id = panel_worklist[ p * num_threads + tid ];

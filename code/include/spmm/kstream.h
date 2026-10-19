@@ -166,7 +166,10 @@ long long spmm_atm_kstream_compiler_vectorized(ATM<T, ITYPE> &S, T* I, T *O, ITY
                 ITYPE row_start = tile_row_ptrs[ptr] + S.special_ptr[special_ptr];
                 ITYPE row_end = row_start + SPECIAL_THRESHOLD;
 
-                T temp_sum[feature] = {0,};
+                // A variable-length array cannot have an initializer outside
+                // the Intel compiler, so zero it explicitly.
+                T temp_sum[feature];
+                std::memset( temp_sum, 0, sizeof(T) * feature );
                 for (ITYPE j = row_start; j < row_end; j+=8) {
                     #pragma ivdep
 				    #pragma vector nontemporal (csr_vals)
